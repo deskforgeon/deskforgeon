@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 200000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
@@ -93,6 +93,35 @@ export async function run({ gate, applyIcons, app, api, cards, store, dataDir, d
   });
   await sleep(1500); const m = app.getAppMetrics(); const mem = { processes: m.length, privateMB: Math.round(m.reduce((s, p) => s + (p.memory.privateBytes || 0), 0) / 1024), workingSetMB: Math.round(m.reduce((s, p) => s + p.memory.workingSetSize, 0) / 1024) };
   const byType = m.map((p) => `${p.type}:${Math.round((p.memory.privateBytes || 0) / 1024)}`);
+  await check('W18', '收纳盒里按 Delete：先列名字请人确认，再移到回收站（自检换成造出来的回收站目录）；取消就不删；确认期间改过的不删并说明原因；文件夹能删；系统图标不能删；记录里没有名字', async () => {
+    const r = {}, bin = path.join(out, 'trash'), asked = []; let plan = []; fs.mkdirSync(bin, { recursive: true });
+    hooks.trash = async (f) => fs.renameSync(f, path.join(bin, path.basename(f))); hooks.dialog = async (w, o) => { asked.push(o); const step = plan.shift(); return { response: step ? await step() : 0 }; };
+    try {
+      const mk = (n) => { const f = path.join(dir, n); fs.writeFileSync(f, n); return f; }; const a = mk('删我甲.txt'), b = mk('删我乙.txt'), keep = mk('留着丙.txt'), fold = path.join(dir, '删我目录'); fs.mkdirSync(fold); fs.writeFileSync(path.join(fold, 'x.txt'), 'x');
+      const d = cards.get('docs'), wc = d.webContents; const names = () => js(d, '[...document.querySelectorAll(".it span")].map((s) => s.innerText)');
+      r.shown = await until(async () => { const n = await names(); return ['删我甲.txt', '删我乙.txt', '留着丙.txt'].every((x) => n.includes(x)); }, 8000);
+      const pick = (n, ctrl) => js(d, `(() => { const e = [...document.querySelectorAll(".it")].find((x) => x.querySelector("span").innerText === ${JSON.stringify(n)}); e.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: ${ctrl} })); e.focus(); return true; })()`);
+      const del = async () => { d.focus(); await sleep(150); wc.sendInputEvent({ type: 'keyDown', keyCode: 'Delete' }); wc.sendInputEvent({ type: 'keyUp', keyCode: 'Delete' }); };
+      // 1. 真按 Delete，点「取消」：不删
+      plan = [async () => 1]; await pick('留着丙.txt', false); await del(); r.cancelAsked = await until(() => asked.length === 1, 4000) && asked[0].message.includes('留着丙.txt'); await sleep(500); r.cancelKept = fs.existsSync(keep);
+      // 2. Ctrl 多选两项，真按 Delete，确认：两项进回收站，卡片里没了，没选的还在
+      plan = [async () => 0]; await pick('删我甲.txt', false); await pick('删我乙.txt', true); await del();
+      r.listed = await until(() => asked.length === 2, 4000) && asked[1].detail.includes('删我甲.txt') && asked[1].detail.includes('删我乙.txt') && !asked[1].detail.includes('留着丙.txt');
+      r.trashed = await until(() => !fs.existsSync(a) && !fs.existsSync(b) && fs.existsSync(path.join(bin, '删我甲.txt')) && fs.existsSync(path.join(bin, '删我乙.txt')), 4000);
+      r.cardUpdated = await until(async () => { const n = await names(); return !n.includes('删我甲.txt') && !n.includes('删我乙.txt') && n.includes('留着丙.txt'); }, 6000); r.noReport = asked.length === 2;
+      // 3. 确认期间文件被改：不删，另弹一个说明原因的框
+      const idIn = async (box, n) => (await api.box({ id: box })).items.find((i) => i.name === n);
+      plan = [async () => { fs.appendFileSync(keep, 'changed'); return 0; }]; const k = await idIn('docs', '留着丙.txt'); const rc = await api.deleteItems({ ids: [k.id] });
+      r.changedKept = fs.existsSync(keep) && rc.skipped?.CHANGED === 1 && rc.deleted === 0 && asked.length === 4 && asked[3].buttons.length === 1;
+      // 4. 文件夹连同里面的东西进回收站
+      plan = [async () => 0]; const f = await until(() => idIn('folders', '删我目录'), 6000); const rf = f ? await api.deleteItems({ ids: [f.id] }) : {}; r.folder = rf.deleted === 1 && !fs.existsSync(fold) && fs.existsSync(path.join(bin, '删我目录', 'x.txt'));
+      // 5. 系统图标：不问、不删，说明原因
+      const n0 = asked.length; const sh = (await api.box({ id: 'apps' })).items.find((i) => i.shell); const rs = sh ? await api.deleteItems({ ids: [sh.id] }) : {}; r.shellRefused = rs.asked === 0 && rs.skipped?.SHELL === 1 && asked.length === n0 + 1 && asked[n0].buttons.length === 1;
+      const rec = path.join(dataDir, 'records'); const log = fs.readdirSync(rec).filter((n) => n.startsWith('trash-')).map((n) => fs.readFileSync(path.join(rec, n), 'utf8')).join('');
+      r.journal = log.trim().split('\n').length === 4; r.leaks = ['删我', '留着', '.txt', dir].filter((x) => log.includes(x)); fs.rmSync(keep, { force: true });
+      return { pass: Object.entries(r).every(([key, v]) => (key === 'leaks' ? !v.length : v)), ...r };
+    } finally { hooks.trash = null; hooks.dialog = null; }
+  });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);

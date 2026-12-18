@@ -207,3 +207,26 @@ test('every source module parses', async () => {
   assert.ok(files.length > 10);
   for (const f of files) execFileSync(process.execPath, ['--check', new URL(f.replaceAll('\\', '/'), dir).pathname], { stdio: 'pipe' });
 });
+
+test('trashItems: asks first, re-checks, verifies, logs counts only', async () => {
+  const { trashItems } = await import('../src/core/trash.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-trash-')); const own = path.join(root, 'desk'), pub = path.join(root, 'public'), bin = path.join(root, 'bin'); for (const d of [own, pub, bin]) fs.mkdirSync(d);
+  const put = (d, n) => { const f = path.join(d, n); fs.writeFileSync(f, n); return { file: f, name: n }; };
+  const trash = async (f) => fs.renameSync(f, path.join(bin, path.basename(f)));
+  const a = put(own, '报告a.txt'), b = put(own, '报告b.txt'), c = put(own, '改过.txt'), gone = put(own, '没了.txt'), p = put(pub, '公用.lnk'); fs.mkdirSync(path.join(own, '目录')); fs.writeFileSync(path.join(own, '目录', 'x'), 'x');
+  const dir = { file: path.join(own, '目录'), name: '目录' }; const journalFile = path.join(root, 'rec', 'trash.jsonl');
+  // 取消：什么都不动，不记录
+  assert.deepEqual(await trashItems([a], { own, confirm: async () => false, trash, journalFile }), { cancelled: true }); assert.ok(fs.existsSync(a.file)); assert.ok(!fs.existsSync(journalFile));
+  let asked; const r = await trashItems([a, b, c, dir, gone, p, { file: '::{645FF040}', name: '回收站', shell: true }], { own, trash, journalFile,
+    confirm: async (names) => { asked = names; fs.appendFileSync(c.file, 'more'); fs.unlinkSync(gone.file); return true; } });
+  assert.deepEqual(asked, ['报告a.txt', '报告b.txt', '改过.txt', '目录', '没了.txt']); // 公用桌面上的、系统图标不列
+  assert.deepEqual(r, { asked: 5, deleted: 3, skipped: { NOT_OWN: 1, SHELL: 1, CHANGED: 1, GONE: 1 } });
+  assert.ok(!fs.existsSync(a.file) && !fs.existsSync(b.file) && !fs.existsSync(dir.file) && fs.existsSync(path.join(bin, '目录', 'x')));
+  assert.ok(fs.existsSync(c.file) && fs.existsSync(p.file));
+  // 回收站不收、移了原处还在：都算没删
+  const d = put(own, 'd.txt'), e = put(own, 'e.txt');
+  const r2 = await trashItems([d, e], { own, journalFile, confirm: async () => true, trash: async (f) => { if (f === d.file) throw new Error('nope'); } });
+  assert.deepEqual(r2, { asked: 2, deleted: 0, skipped: { FAILED: 1, NOT_GONE: 1 } });
+  const log = fs.readFileSync(journalFile, 'utf8'); assert.equal(log.trim().split('\n').length, 2);
+  for (const n of ['报告', '目录', '公用', '.txt', root]) assert.ok(!log.includes(n), n);
+});

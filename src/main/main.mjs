@@ -21,6 +21,7 @@ import * as reg from './reg.mjs';
 import { privacyTargets, privacyScan, privacyClean } from '../core/privacy.mjs';
 import { sql } from '../core/sqlitex.mjs';
 import { moveTo } from '../core/order.mjs';
+import { trashItems, REASONS } from '../core/trash.mjs';
 import { shellName, shellImage } from './icons.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)); const UI = path.join(HERE, '..', 'ui');
@@ -148,6 +149,8 @@ const openIt = (it) => (it.shell ? new Promise((r) => { const p = spawn('explore
 const str = (v, max) => { if (typeof v !== 'string' || v.length > max) throw new Error('BAD_ARG'); return v; };
 const int = (v, lo, hi) => { if (!Number.isFinite(v)) throw new Error('BAD_ARG'); return Math.round(Math.min(hi, Math.max(lo, v))); };
 const newId = (p) => p + crypto.randomUUID().slice(0, 8);
+/** 自检把对话框和回收站换成假的（造出来的桌面里的文件不进用户真的回收站） */
+const hooks = { dialog: null, trash: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => dialog.showMessageBox(x, y)))(w, o);
 const idList = (v) => { if (!Array.isArray(v) || v.length > 5000) throw new Error('BAD_ARG'); return v; };
 const boxById = (id) => { const b = S().boxes.find((x) => x.id === id); if (!b) throw new Error('BAD_ARG'); return b; };
 const boxTitle = (b) => b.title || t(b.category); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
@@ -155,13 +158,24 @@ const boxOf = (it) => Object.keys(desktop.byBox).find((k) => desktop.byBox[k].in
 function createGroup(b, w, ids) { if (b.groups.length >= 40) return; const g = { id: newId('g'), title: null }; b.groups.push(g); if (ids) api.assign({ ids, box: b.id, group: g.id }); store.touch(); w?.focus(); push({ type: 'rename', box: b.id, group: g.id }); } // 建好就让用户起名
 // 界面只传编号，不传路径；路径在这里由编号查出来
 const api = {
-  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, category: b.category, collapsed: b.collapsed }, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url })) }; },
+  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, category: b.category, collapsed: b.collapsed }, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url, shell: !!i.shell })) }; },
   async openItem({ id }) { const it = itemsById.get(id); if (!it) return { error: 'GONE' }; const e = await openIt(it); return { error: e || null }; },
   itemMenu({ id, ids }, w) {
     const it = itemsById.get(id); if (!it) return; const b = S().boxes.find((x) => x.id === boxOf(it)); if (!b) return; ids = idList(ids ?? [id]);
     const many = ids.length > 1; Menu.buildFromTemplate([...(many ? [{ label: t('selected', { n: ids.length }), enabled: false }, { type: 'separator' }] : [{ label: t('open'), click: () => openIt(it) }, ...(it.shell ? [] : [{ label: t('reveal'), click: () => shell.showItemInFolder(it.file) }]), { type: 'separator' }]),
       { label: t('toGroup'), submenu: [...b.groups.map((g) => ({ label: groupTitle(g), click: () => api.assign({ ids, box: b.id, group: g.id }) })), ...(b.groups.length ? [{ type: 'separator' }] : []), { label: t('newGroup'), click: () => createGroup(b, w, ids) }, { label: t('ungroup'), click: () => api.assign({ ids, box: b.id, group: null }) }] },
-      { label: t('moveTo'), submenu: [...S().boxes.map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] }]).popup({ window: w });
+      { label: t('moveTo'), submenu: [...S().boxes.map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] },
+      ...(ids.every((i) => itemsById.get(i)?.shell) ? [] : [{ type: 'separator' }, { label: t('toTrash'), accelerator: 'Delete', registerAccelerator: false, click: () => api.deleteItems({ ids }, w) }])]).popup({ window: w });
+  },
+  /** Delete 键、右键「删除」：移到回收站。先列名字问，没删掉的说出原因 */
+  async deleteItems({ ids }, w) {
+    const items = idList(ids).map((i) => itemsById.get(i)).filter(Boolean); if (!items.length) return { deleted: 0, skipped: {} };
+    const confirm = async (names) => { const r = await ask(w, { type: 'warning', message: names.length === 1 ? t('trashQ1', { name: names[0] }) : t('trashQ', { n: names.length }), detail: `${names.length > 1 ? names.slice(0, 10).join('\n') + (names.length > 10 ? `\n${t('trashMore', { n: names.length - 10 })}` : '') + '\n\n' : ''}${t('trashD')}`, buttons: [t('toTrash'), t('cancel')], defaultId: 0, cancelId: 1 }); return r.response === 0; };
+    const r = await trashItems(items, { own: desktopDirs()[0], confirm, trash: hooks.trash || ((f) => shell.trashItem(f)), journalFile: path.join(dataDir, 'records', `trash-${new Date().toISOString().slice(0, 10)}.jsonl`) });
+    if (r.cancelled) return r; readDesktop();
+    const why = REASONS.filter((k) => r.skipped[k]).map((k) => `${t(`trash${k}`)}: ${r.skipped[k]}`); // 失败要响：没删掉的说清几项、为什么
+    if (why.length) await ask(w, { type: r.deleted ? 'info' : 'error', message: t('trashNot', { n: Object.values(r.skipped).reduce((a, b) => a + b, 0) }), detail: (r.deleted ? `${t('trashDone', { n: r.deleted })}\n\n` : '') + why.join('\n'), buttons: [t('ok')] });
+    return r;
   },
   assign({ ids, box, group }) { for (const it of idList(ids).map((i) => itemsById.get(i))) if (it) place(S(), it, boxOf(it), { box, group }); store.touch(); readDesktop(); },
   pickGroup({ id, group }) { const b = boxById(id); b.active = b.groups.some((g) => g.id === group) ? group : null; store.touch(); },
@@ -263,5 +277,5 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
   updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
   if (store.problem) openPanel('settings');
-  if (SELFTEST) (await import('./selftest.mjs')).run({ gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  if (SELFTEST) (await import('./selftest.mjs')).run({ hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });
