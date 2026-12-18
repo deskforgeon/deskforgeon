@@ -17,6 +17,7 @@ import { moveTo } from '../src/core/order.mjs';
 import { refresh, forecast, searchCity, checkForecast, singleFlight } from '../src/core/weather.mjs';
 import { STR, LANGS, pickLang, tr, cityName } from '../src/ui/i18n.mjs';
 import { checkAll, checkLocale } from '../scripts/check-locales.mjs';
+import * as FXM from '../src/core/fx.mjs';
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-'));
 const put = (f, s = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); return f; };
 const FUTURE = Date.now() + 30 * 86400000; // ctime、birthtime 改不了，所以把「现在」往后拨
@@ -75,7 +76,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 8); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 9); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -180,7 +181,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 8);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 9);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -295,4 +296,25 @@ test('updater: auto downloads, ask-first waits, staged rollout, installs on quit
   const off = make('off'); await off.u.check({ manual: true }); assert.equal(off.u.view().status, 'available'); // 关闭档：手动查还能查到，不自动下
   const held = make('auto', { staging: 10, bucket: 50 }); await held.u.check(); assert.equal(held.u.view().status, 'upToDate'); await held.u.check({ manual: true }); assert.equal(held.u.view().status, 'ready'); // 没轮到的手动查仍能拿到
   const bad = make('auto', { fail: true }); await bad.u.check(); assert.equal(bad.u.view().status, 'error'); assert.match(bad.u.view().error, /local: HTTP 503/); assert.equal(bad.s.last.ok, false); assert.match(bad.s.last.error, /HTTP 503/);
+});
+
+test('fx: ECB 的 CSV 解析；增量从最后一天的下一天取；空内容不算失败；坏数据、HTTP 错误不动旧数据；换算和区间对', async () => {
+  const text = fs.readFileSync(new URL('./ecb-sample.csv', import.meta.url), 'utf8'); const h = FXM.parseCsv(text);
+  assert.equal(h['2026-12-17'].CNY > 7 && h['2026-12-17'].USD > 1, true); assert.equal(FXM.latestDate(h), '2026-12-17');
+  assert.throws(() => FXM.parseCsv('a,b\n1,2'), /BAD_DATA/); assert.throws(() => FXM.parseCsv(text.replace('1.0711', 'x')), /BAD_DATA/);
+  const now = Date.parse('2026-12-18T12:00:00Z'); assert.equal(FXM.startFrom(h, now), '2026-12-18'); assert.equal(FXM.startFrom({}, now), '2025-12-13');
+  const asked = []; const ok = (body, status = 200) => async (url) => { asked.push(url); return { ok: status === 200, status, text: async () => body }; };
+  let r = await FXM.refresh(ok(''), h, { now }); assert.equal(r.error, null); assert.equal(r.added, 0); assert.deepEqual(r.hist, h); assert.match(asked[0], /startPeriod=2026-12-18&format=csvdata&detail=dataonly/);
+  r = await FXM.refresh(ok('', 503), h, { now }); assert.equal(r.error, 'HTTP 503'); assert.equal(r.hist, h);
+  r = await FXM.refresh(ok('KEY,FREQ\nx,y'), h, { now }); assert.equal(r.error, 'BAD_DATA'); assert.equal(r.hist, h);
+  r = await FXM.refresh(ok('KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE\nEXR.D.USD.EUR.SP00.A,D,USD,EUR,SP00,A,2026-12-18,1.08\nEXR.D.CNY.EUR.SP00.A,D,CNY,EUR,SP00,A,2026-12-18,7.776'), h, { now });
+  assert.equal(r.added, 1); assert.equal(FXM.latestDate(r.hist), '2026-12-18'); assert.equal(Object.keys(FXM.merge(r.hist, {}, Date.parse('2028-02-01'))).length, 0); // 只留最近 400 天
+  const [usd, eur, jpy] = FXM.view(r.hist, [{ id: 'a', base: 'USD', quote: 'CNY' }, { id: 'b', base: 'EUR', quote: 'CNY' }, { id: 'c', base: 'JPY', quote: 'CNY' }], '7');
+  assert.equal(usd.value.toFixed(4), (7.776 / 1.08).toFixed(4)); assert.equal(usd.derived, true); assert.equal(eur.value, 7.776); assert.equal(eur.derived, false); assert.equal(jpy.date, '2026-12-17'); // 最新一天没有日元报价：用它自己最近的一天，界面上标出这一行的日期
+  const prev = h['2026-12-17']; assert.equal(usd.change.toFixed(6), (((7.776 / 1.08) / (prev.CNY / prev.USD) - 1) * 100).toFixed(6));
+  assert.equal(usd.points.every((p) => p.d > '2026-12-11'), true); assert.equal(usd.points.length, FXM.series(r.hist, 'USD', 'CNY', 7).length);
+  assert.equal(FXM.series(r.hist, 'USD', 'CNY', 30).length > usd.points.length, true); assert.equal(usd.min <= usd.value && usd.value <= usd.max, true);
+  assert.deepEqual(FXM.currencies(h), ['CNY', 'EUR', 'JPY', 'USD']); assert.equal(FXM.cross(prev, 'EUR', 'EUR'), 1);
+  const pts = FXM.line([1, 3, 2], 100, 20).split(' ').map((x) => x.split(',').map(Number)); assert.deepEqual(pts.map((p) => p[0]), [0, 50, 100]); assert.equal(pts[0][1], 18); assert.equal(pts[1][1], 2); // 按高低缩放，不从 0 起
+  assert.equal(FXM.digits(150), 2); assert.equal(FXM.digits(7.1), 4); assert.equal(FXM.digits(0.047), 6);
 });

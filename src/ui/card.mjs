@@ -3,6 +3,7 @@ import { tr, intlTag } from './i18n.mjs';
 import { clockAt, diffText } from './clock.mjs';
 import { places, sortable } from './places.mjs';
 import { sysCard } from './sysinfo.mjs';
+import { line as fxLine, digits, RANGES } from '../core/fx.mjs';
 const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
 const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
 function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); const x = e.screenX - innerWidth, y = e.screenY - innerHeight; let last = 0; g.onpointermove = (m) => { if (m.timeStamp - last < 16) return; last = m.timeStamp; call('resize', { id, w: m.screenX - x, h: m.screenY - y }); }; g.onpointerup = () => { g.onpointermove = null; }; }; return g; }
@@ -89,7 +90,33 @@ async function sys() {
   const c = sysCard(t); live = c.update; c.update(d.view);
   shown(el('div', { class: 'card sysinfo' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('sysinfo')), el('span', { class: 'sp' }), btn(t('settings'), '⚙', () => flip(true))), el('div', { class: 'body' }, c.node), grip()));
 }
-const draw = { box, note, weather, clock, sysinfo: sys }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
+/** 汇率（ECB 每日参考价）。一张卡片一个区间：7 天、30 天、半年、1 年；每行一个币对，鼠标停在走势线上显示那天的数 */
+async function fxCard() {
+  const my = ++turn; const d = await call('fx'); if (my !== turn) return; const loc = intlTag(lang); const names = new Intl.DisplayNames([loc], { type: 'currency' }); const nm = (c) => { try { return names.of(c); } catch { return c; } };
+  const day = (s) => new Date(s + 'T12:00').toLocaleDateString(loc, { month: 'short', day: 'numeric' }); const num = (v) => v.toLocaleString(loc, { minimumFractionDigits: digits(v), maximumFractionDigits: digits(v) });
+  if (setting) {
+    const msg = el('small', { role: 'status' }); const opts = (on) => d.currencies.map((c) => el('option', { value: c, selected: c === on }, `${c} · ${nm(c)}`)); const b = el('select', { 'aria-label': t('fxBase') }, opts('USD')), q = el('select', { 'aria-label': t('fxQuote') }, opts('CNY'));
+    const act = (x, a, sign) => el('button', { class: 'mini', type: 'button', title: t(a), 'aria-label': `${t(a)} ${x.base}/${x.quote}`, onclick: async () => { await call('editList', { list: 'pairs', id: x.id, act: a }); fxCard(); } }, sign);
+    const list = el('div', { class: 'places' }, d.pairs.map((x, i) => sortable(el('div', { class: 'place', title: d.pairs.length > 1 ? t('dragSort') : null }, d.pairs.length > 1 ? el('span', { class: 'hd', 'aria-hidden': 'true' }, '⠿') : null, el('span', {}, `${x.base}/${x.quote}`, el('small', {}, `${nm(x.base)} → ${nm(x.quote)}`)), i ? act(x, 'up', '↑') : null, act(x, 'remove', '×')), x.id, (to) => call('editList', { list: 'pairs', id: x.id, act: 'move', to }).then(fxCard))));
+    const add = el('form', { class: 'find fxadd', onsubmit: async (e) => { e.preventDefault(); const r = await call('addPair', { base: b.value, quote: q.value }); if (r.ok) fxCard(); else msg.textContent = t(r.error === 'LIMIT' ? 'limit' : 'fxBadPair'); } }, b, el('span', { 'aria-hidden': 'true' }, '→'), q, el('button', { class: 'act' }, t('add')));
+    return shown(el('div', { class: 'card setting' }, el('div', { class: 'head' }, el('span', { class: 'name' }, `${t('fx')} · ${t('settings')}`), el('span', { class: 'sp' }), el('button', { class: 'done', onclick: () => flip(false) }, t('done'))),
+      el('div', { class: 'body' }, d.currencies.length > 1 ? [add, msg] : el('small', {}, t('fxNoList')), list, el('p', { class: 'note-d' }, t('fxNote')), el('button', { class: 'hide', title: t('hideCardD'), onclick: () => call('set', { key: 'showFx', value: false }) }, t('hideCard'))), grip()));
+  }
+  const ranges = el('div', { class: 'tabs' }, Object.keys(RANGES).map((r) => el('button', { class: 'tab', 'aria-pressed': String(r === d.range), title: t('fxRangeD'), onclick: () => call('fxRange', { range: r }) }, t(`fxR${r}`))));
+  const row = (p) => { if (p.value === null) return el('div', { class: 'fxrow' }, el('div', { class: 'fxl' }, el('b', {}, `${p.base}/${p.quote}`), el('small', {}, t('fxNone'))));
+    const label = el('small', {}, p.date !== d.latest ? el('span', { class: 'old' }, day(p.date)) : `${nm(p.base)} → ${nm(p.quote)}`); const keep = [...label.childNodes];
+    const vals = p.points.map((x) => x.v); const W = 120, H = 30; const svg = new DOMParser().parseFromString(`<svg xmlns="http://www.w3.org/2000/svg" class="fxline" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none"><polyline points="${fxLine(vals, W, H)}"/></svg>`, 'image/svg+xml').documentElement;
+    svg.setAttribute('aria-label', t('fxLow', { lo: num(p.min), hi: num(p.max) }));
+    const wrap = el('div', { class: 'fxs', title: t('fxLow', { lo: num(p.min), hi: num(p.max) }), onpointermove: (e) => { if (!vals.length) return; const b = wrap.getBoundingClientRect(); const i = Math.max(0, Math.min(vals.length - 1, Math.round(((e.clientX - b.left) / b.width) * (vals.length - 1)))); label.replaceChildren(el('span', { class: 'at' }, `${day(p.points[i].d)}  ${num(vals[i])}`)); }, onpointerleave: () => label.replaceChildren(...keep) }, svg);
+    const ch = p.change === null ? '' : `${p.change > 0 ? '▲' : p.change < 0 ? '▼' : ''}${Math.abs(p.change).toFixed(2)}%`;
+    return sortIn('pairs', el('div', { class: 'fxrow', title: t('holdSort') }, el('div', { class: 'fxl' }, el('b', {}, `${p.base}/${p.quote}`), label), wrap, el('div', { class: 'fxv' }, el('b', {}, num(p.value)), el('small', { title: t('fxChgD') }, ch))), p, 'y'); };
+  let body;
+  if (!d.latest) body = el('div', { class: 'msg' }, d.error ? [el('div', { role: 'alert' }, t('fxFail')), el('br'), el('button', { class: 'act', onclick: () => call('retryFx') }, t('retry'))] : '…');
+  else body = [d.error ? el('div', { class: 'stale', role: 'alert' }, t('fxStale', { d: day(d.latest) })) : null, el('div', { class: 'fxrows' }, d.pairs.map(row)),
+    el('button', { class: 'attr', title: t('fxNote'), onclick: () => call('fxSource') }, t('fxAttr', { d: day(d.latest) }) + (d.pairs.some((p) => p.derived) ? ` · ${t('fxDerived')}` : ''))];
+  shown(el('div', { class: 'card fx' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('fx')), ranges, btn(t('settings'), '⚙', () => flip(true))), el('div', { class: 'body' }, body), grip()));
+}
+const draw = { box, note, weather, clock, sysinfo: sys, fx: fxCard }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
 window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting, .held') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
 call('cardLock', { id }).then((v) => { locked = !!v; draw(); });

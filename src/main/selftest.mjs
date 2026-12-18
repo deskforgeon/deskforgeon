@@ -14,7 +14,7 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
   const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG());
   const dir = desktopDirs()[0]; const print = () => crypto.createHash('sha1').update(JSON.stringify(fs.readdirSync(dir).sort().map((n) => { const s = fs.statSync(path.join(dir, n)); return [n, s.size, s.mtimeMs]; }))).digest('hex'); const before = print();
   const count = (w) => js(w, 'document.querySelectorAll(".it").length'); const hwnds = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
-  await check('W1', '九张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 9) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
+  await check('W1', '十张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 10) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
   await check('W2', '收纳盒：每个桌面项目恰好出现一次，图标取得到', async () => { const n = {}; let icons = 0; for (const b of store.data.boxes) { n[b.id] = await count(cards.get(b.id)); icons += await js(cards.get(b.id), '[...document.images].filter((i)=>i.naturalWidth>0).length'); } const total = Object.values(n).reduce((a, b) => a + b, 0); const shellN = Object.values(await Promise.all(store.data.boxes.map((b) => api.box({ id: b.id })))).flatMap((b) => b.items); const real = fs.readdirSync(dir).length; const extra = shellItems(win32.shellHidden, (x) => x.key).length; return { pass: total === real + extra && icons === total && shellN.length === total, n, real, shell: extra, icons }; });
   await check('W14', '卡片一样大、不重叠；盒子正好露出三排整图标，滚动后也是整排；标题占一行', async () => {
     const b = [...cards.values()].map((w) => w.getBounds()); const same = b.every((x) => Math.abs(x.width - b[0].width) <= 1 && Math.abs(x.height - b[0].height) <= 1); const overlap = b.some((p, i) => b.some((q, j) => i < j && p.x < q.x + q.width - 1 && q.x < p.x + p.width - 1 && p.y < q.y + q.height - 1 && q.y < p.y + p.height - 1));
@@ -180,10 +180,47 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
     await js(w, 'document.querySelector(".head button.lock").click()'); const unlockedOk = await until(() => spec().locked === false && w.isMovable(), 4000); const off = await look();
     api.resize({ id: 'clock', w: b0.width + 60, h: b0.height }, w); await sleep(300); const resizes = w.getBounds().width === b0.width + 60; api.resize({ id: 'clock', w: b0.width, h: b0.height }, w);
     return { pass: before.pressed === 'false' && before.last && !before.body && lockedOk && on.body && on.drag === 'no-drag' && on.grip === 'none' && on.pressed === 'true' && sizeKept && unlockedOk && !off.body && off.drag === 'drag' && off.grip !== 'none' && resizes, before, on, off, sizeKept, resizes }; });
+  await check('W22', '汇率（本地服务器假装 ECB，不连外网）：取不到时说取不到并能重试；第一次取一年、之后只取新的几天；数值按 ECB 的数换算对；切 7 天 / 1 年走势跟着变；停在走势线上显示那天的数；没有新数据不算失败；更新失败时标明显示的是哪天的；设置里能加、删币对；历史存进数据目录', async () => {
+    const r = {}, http = await import('node:http'), { tr } = await import('../ui/i18n.mjs'); const t = tr(store.data.lang); const w = cards.get('fx'); const DAY = 864e5, iso = (ms) => new Date(ms).toISOString().slice(0, 10); const today = Date.parse(iso(Date.now()));
+    const days = []; for (let k = 400; k >= 0; k--) { const ms = today - k * DAY, wd = new Date(ms).getUTCDay(); if (wd && wd !== 6) days.push(iso(ms)); }
+    const val = (d, c) => { const i = days.indexOf(d); return c === 'CNY' ? 7.8 + 0.001 * (i % 50) : c === 'USD' ? 1.05 + 0.0002 * (i % 30) : 160 + (i % 7); };
+    let mode = 'fail'; const asked = []; const extra = iso(today + DAY);
+    const srv = http.createServer((q, res) => { const u = new URL(q.url, 'http://x'); asked.push(u.searchParams.get('startPeriod')); if (mode === 'fail') { res.writeHead(500); res.end(); return; }
+      const from = u.searchParams.get('startPeriod'); const list = mode === 'new' ? [extra] : mode === 'empty' ? [] : days.filter((d) => d >= from); const body = list.length ? ['KEY,FREQ,CURRENCY,CURRENCY_DENOM,EXR_TYPE,EXR_SUFFIX,TIME_PERIOD,OBS_VALUE', ...list.flatMap((d) => ['USD', 'CNY', 'JPY'].map((c) => `EXR.D.${c}.EUR.SP00.A,D,${c},EUR,SP00,A,${d},${(d === extra ? 1.06 : val(d, c)) * (d === extra && c === 'CNY' ? 7.7 / 1.06 : 1)}`))].join('\n') : '';
+      res.writeHead(200, { 'content-type': 'text/csv' }); res.end(body); });
+    await new Promise((ok) => srv.listen(0, '127.0.0.1', ok)); hooks.fxBase = `http://127.0.0.1:${srv.address().port}/fx`;
+    try {
+      const text = () => js(w, 'document.querySelector(".card").innerText'); const rows = () => js(w, '[...document.querySelectorAll(".fxrow")].map((x) => x.innerText.replace(/\\s+/g, " "))');
+      await api.retryFx(); r.failShown = await until(async () => (await text()).includes(t('fxFail')) && js(w, '!!document.querySelector(".msg .act")'), 5000);
+      mode = 'ok'; await js(w, 'document.querySelector(".msg .act").click()'); r.rows = await until(async () => { const x = await rows(); return x.length === 2 ? x : false; }, 8000);
+      r.firstYear = asked[1] <= iso(today - 365 * DAY); const last = days.at(-1);
+      const v4 = (x) => Number((x.match(/\d[\d,]*\.\d{4,}/) || ['NaN'])[0].replace(/,/g, '')); r.usd = Math.abs(v4(r.rows[0]) - val(last, 'CNY') / val(last, 'USD')) < 1e-4; r.eur = Math.abs(v4(r.rows[1]) - val(last, 'CNY')) < 1e-4;
+      const pts = () => js(w, '[...document.querySelectorAll(".fxline polyline")].map((p) => p.getAttribute("points").split(" ").length)');
+      const p30 = await pts(); await js(w, '[...document.querySelectorAll(".head .tab")][0].click()'); await until(() => store.data.fx.range === '7', 3000); await sleep(400); const p7 = await pts();
+      await js(w, '[...document.querySelectorAll(".head .tab")][3].click()'); await until(() => store.data.fx.range === '365', 3000); await sleep(400); const p365 = await pts(); r.points = { p7, p30, p365 }; r.ranges = p7[0] <= 6 && p7[0] < p30[0] && p30[0] < p365[0] && p365[0] >= 250;
+      r.hover = await js(w, '(() => { const s = document.querySelector(".fxs"), b = s.getBoundingClientRect(); s.dispatchEvent(new PointerEvent("pointermove", { clientX: b.left + 1, clientY: b.top + 5, bubbles: true })); return document.querySelector(".fxl .at")?.textContent || ""; })()'); r.hoverOk = /\d/.test(r.hover);
+      mode = 'empty'; const n0 = asked.length; await api.retryFx(); r.emptyOk = asked.at(-1) > last && !(await text()).includes(t('fxStale', { d: '' }).slice(0, 4));
+      mode = 'new'; await api.retryFx(); r.incremental = asked.at(-1) === iso(Date.parse(last) + DAY) && asked.length === n0 + 2; r.newValue = await until(async () => (await rows())[1]?.includes('7.7000'), 4000);
+      mode = 'fail'; await api.retryFx(); r.stale = await until(async () => (await text()).includes(t('fxStale', { d: '' }).slice(0, 4)) && (await rows()).length === 2, 4000);
+      const saved = JSON.parse(fs.readFileSync(path.join(dataDir, 'fx-rates.json'), 'utf8')); r.saved = Object.keys(saved).includes(extra) && Object.keys(saved).length >= 250;
+      await shot(w, 'fx');
+      await js(w, '[...document.querySelectorAll(".head button:not(.lock)")].pop().click()'); r.flipped = await until(() => js(w, '!!document.querySelector(".fxadd")'), 4000);
+      await js(w, '(() => { const [b, q] = document.querySelectorAll(".fxadd select"); b.value = "JPY"; q.value = "CNY"; document.querySelector(".fxadd").requestSubmit(); })()'); r.added = await until(() => store.data.fx.pairs.length === 3 && store.data.fx.pairs[2].base === 'JPY', 4000) && await until(() => js(w, 'document.querySelectorAll(".place").length === 3'), 3000); /* 等设置页按新列表重画完再操作 */
+      await js(w, '(() => { const [b, q] = document.querySelectorAll(".fxadd select"); b.value = "CNY"; q.value = "CNY"; document.querySelector(".fxadd").requestSubmit(); })()'); r.samePairRefused = await until(async () => (await text()).includes(t('fxBadPair')), 3000) && store.data.fx.pairs.length === 3;
+      await until(() => js(w, 'document.querySelectorAll(".place").length === 3'), 3000); await shot(w, 'fx-settings');
+      await js(w, '[...document.querySelectorAll(".place")][2].querySelector("button[aria-label^=\\"' + t('remove') + '\\"]").click()'); r.removed = await until(() => store.data.fx.pairs.length === 2, 4000);
+      await js(w, 'document.querySelector(".head .done").click()'); r.back = await until(async () => (await rows()).length === 2, 4000);
+      api.fxRange({ range: '30' });
+      /* 真的 ECB（经 Electron 的网络栈，和程序一样）：只取最近一周。连不上只记下来，不算失败——和 W9 一样，自检不该因为外网判不过 */
+      const FXC = await import('../core/fx.mjs'), { net } = await import('electron'); const real = await FXC.refresh((u, o) => net.fetch(u, o), { [iso(today - 8 * DAY)]: { USD: 1 } });
+      r.realEcb = real.error ? { error: real.error } : { added: real.added, latest: FXC.latestDate(real.hist), usdCny: FXC.view(real.hist, [{ id: 'x', base: 'USD', quote: 'CNY' }], '7')[0].value };
+    } finally { srv.close(); hooks.fxBase = null; }
+    return { pass: r.failShown && r.rows && r.firstYear && r.usd && r.eur && r.ranges && r.hoverOk && r.emptyOk && r.incremental && r.newValue && r.stale && r.saved && r.flipped && r.added && r.samePairRefused && r.removed && r.back, ...r, asked: asked.slice(0, 2) };
+  });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
-      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 9 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
+      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 10 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
       r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false; app.emit('before-quit'); r.quit = vis() === true;
     } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 7 && Object.values(r).every(Boolean), ...r }; });
   mem.byType = byType;

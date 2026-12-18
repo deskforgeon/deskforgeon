@@ -2,12 +2,13 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, system monitor, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
+Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, exchange rates, system monitor, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
 
 ## What it does
 
 - **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Markdown, your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
 - **Weather** for several cities, and a **world clock**.
+- **Exchange rates** – ECB daily reference rates (USD/CNY and EUR/CNY by default; add your own pairs) with 7-day, 30-day, 6-month and 1-year trends. Reference rates, not live quotes.
 - **Updates** – downloaded in the background and installed when you quit (you can switch to “ask me first” or turn automatic checks off). Every update manifest is signed with our own key and checked before anything is downloaded; the installer must match the signed size and SHA-512.
 - **System monitor** – CPU, GPU (load, memory, temperature where Windows reports it), memory and network, updated every second. Read from the same Windows counters as Task Manager, without administrator rights or drivers; it only samples while the card is shown.
 - **Notes** that save as you type.
@@ -37,6 +38,10 @@ Each language is one file in [`src/locales/`](src/locales/). We maintain English
 ## Weather data
 
 Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Its free API is for non-commercial use only; builds that are sold or used commercially must use another source (`scripts/release-check.mjs` blocks a release on the free API).
+
+## Exchange-rate data
+
+Euro foreign exchange reference rates from the [European Central Bank](https://www.ecb.europa.eu/stats/policy_and_exchange_rates/euro_reference_exchange_rates/html/index.en.html), published once a day on working days, for information only. Pairs without the euro are calculated from two ECB rates.
 
 ## License
 
