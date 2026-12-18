@@ -199,3 +199,11 @@ test('order: 拖动排序挪到指定位置；越界收到两头；找不到、�
   assert.equal(moveTo(l, 'a', -5), true); assert.equal(ids(l), 'abdc');
   assert.equal(moveTo(l, 'a', 0), false); assert.equal(moveTo(l, 'x', 1), false); assert.equal(moveTo(l, 'b', 1.5), false); assert.equal(moveTo(l, 'b', '2'), false); assert.equal(ids(l), 'abdc');
 });
+
+// 界面模块只在 Windows 自检里加载；语法错在这里先查出来（一行里的 // 注释会把后半行吃掉）
+test('every source module parses', async () => {
+  const { execFileSync } = await import('node:child_process'); const dir = new URL('../src/', import.meta.url);
+  const files = fs.readdirSync(dir, { recursive: true }).filter((f) => /\.(mjs|cjs)$/.test(f));
+  assert.ok(files.length > 10);
+  for (const f of files) execFileSync(process.execPath, ['--check', new URL(f.replaceAll('\\', '/'), dir).pathname], { stdio: 'pipe' });
+});

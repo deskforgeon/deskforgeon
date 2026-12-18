@@ -1,7 +1,7 @@
 import { el, call, wxIcon } from './dom.mjs';
 import { tr, intlTag } from './i18n.mjs';
 import { clockAt, diffText } from './clock.mjs';
-import { places } from './places.mjs';
+import { places, sortable } from './places.mjs';
 const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
 const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
 function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); const x = e.screenX - innerWidth, y = e.screenY - innerHeight; let last = 0; g.onpointermove = (m) => { if (m.timeStamp - last < 16) return; last = m.timeStamp; call('resize', { id, w: m.screenX - x, h: m.screenY - y }); }; g.onpointerup = () => { g.onpointermove = null; }; }; return g; }
@@ -44,15 +44,19 @@ async function note() {
   const card = el('div', { class: 'card note', style: `--p:${PAPER[color]}` }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('note')), el('span', { class: 'sp' }), btn('◐', '◐', () => { color = (color + 1) % PAPER.length; card.style.setProperty('--p', PAPER[color]); save({ color }); }), btn(t('newNote'), '+', () => call('newNote')), btn(t('delNote'), '×', () => call('deleteNote', { id }))), ta, err, grip()); shown(card);
 }
 /** 每张卡片的设置只在自己这里：点 ⚙ 翻过来，点完成翻回去（用户 2026-12-17：全局设置页不该随组件变多而变长） */
+/** 正常视图里按住片刻再拖就能排序（用户 2026-12-18：排时间要看得到时差，不必进设置） */
+const HOLD = 350; const sortIn = (list, row, x, axis) => sortable(row, x.id, (to) => call('editList', { list, id: x.id, act: 'move', to }), { hold: HOLD, axis });
+/** 设置里的时区行也写上现在几点、差几小时 */
+const zoneLine = (z) => { const c = clockAt(z.tz, Date.now()); return { ...z, region: [c.time, c.diff ? t('hours', { d: diffText(c.diff) }) : null].filter(Boolean).join(' · ') }; };
 let setting = false; const flip = (on) => { setting = on; draw(); };
 function settingsView(key, list, rows) {
   shown(el('div', { class: 'card setting' }, el('div', { class: 'head' }, el('span', { class: 'name' }, `${t(key)} · ${t('settings')}`), el('span', { class: 'sp' }), el('button', { class: 'done', onclick: () => flip(false) }, t('done'))),
-    el('div', { class: 'body' }, places({ t, lang, list, rows, redraw: () => draw() }), el('button', { class: 'hide', title: t('hideCardD'), onclick: () => call('set', { key: key === 'weather' ? 'showWeather' : 'showClock', value: false }) }, t('hideCard'))), grip()));
+    el('div', { class: 'body' }, places({ t, lang, list, rows: list === 'zones' ? rows.map(zoneLine) : rows, redraw: () => draw() }), el('button', { class: 'hide', title: t('hideCardD'), onclick: () => call('set', { key: key === 'weather' ? 'showWeather' : 'showClock', value: false }) }, t('hideCard'))), grip()));
 }
 async function weather() {
   const my = ++turn; const d = await call('weather'); if (my !== turn) return; if (setting) return settingsView('weather', 'cities', d.cities); const x = d.data; let body;
   const pick = async (c) => { await call('pickCity', { id: c }); weather(); };
-  const head = el('div', { class: 'head' }, d.cities.length > 1 ? el('div', { class: 'tabs' }, d.cities.map((c) => el(c.id === d.active ? 'span' : 'button', { class: 'tab', 'aria-pressed': c.id === d.active ? null : 'false', 'aria-current': c.id === d.active ? 'true' : null, title: c.name, onclick: c.id === d.active ? null : () => pick(c.id) }, el('span', {}, c.name), el('span', { class: 'n' }, c.temp === null ? '–' : `${Math.round(c.temp)}°`)))) : [el('span', { class: 'name' }, d.city?.name || t('weather')), el('span', { class: 'sp' })], btn(t('settings'), '⚙', () => flip(true)));
+  const head = el('div', { class: 'head' }, d.cities.length > 1 ? el('div', { class: 'tabs' }, d.cities.map((c) => sortIn('cities', el(c.id === d.active ? 'span' : 'button', { class: 'tab', 'aria-pressed': c.id === d.active ? null : 'false', 'aria-current': c.id === d.active ? 'true' : null, title: `${c.name}\n${t('holdSort')}`, onclick: c.id === d.active ? null : () => pick(c.id) }, el('span', {}, c.name), el('span', { class: 'n' }, c.temp === null ? '–' : `${Math.round(c.temp)}°`)), c, 'x'))) : [el('span', { class: 'name' }, d.city?.name || t('weather')), el('span', { class: 'sp' })], btn(t('settings'), '⚙', () => flip(true)));
   const time = (ms) => new Date(ms).toLocaleString(intlTag(lang), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
   if (!d.city) body = [el('div', { class: 'msg' }, el('button', { class: 'act', onclick: () => flip(true) }, t('setCity')))];
   else if (!x) body = [el('div', { class: 'msg' }, d.error ? [el('div', { role: 'alert' }, t('wxFail')), el('br'), el('button', { class: 'act', onclick: () => call('retryWeather') }, t('retry'))] : '…')];
@@ -64,12 +68,13 @@ let clockT;
 async function clock() {
   const my = ++turn; const d = await call('clock'); if (my !== turn) return; clearTimeout(clockT); if (setting) return settingsView('clock', 'zones', d.zones); const loc = intlTag(lang); let last = '';
   const body = el('div', { class: 'body' }); const tick = () => {
-    const now = Date.now(); const key = new Date(now).toString().slice(0, 21); if (key !== last) { last = key;
+    const now = Date.now(); const key = new Date(now).toString().slice(0, 21); if (key !== last && !body.classList.contains('sorting')) { last = key; /* 拖动排序时不重画，否则手里的行没了 */
       body.replaceChildren(...(d.zones.length ? d.zones.map((z) => { const c = clockAt(z.tz, now); const day = new Intl.DateTimeFormat(loc, { timeZone: z.tz || undefined, month: 'short', day: 'numeric', weekday: 'short' }).format(now);
-        return el('div', { class: `zone${c.hour < 7 || c.hour >= 19 ? ' night' : ''}` }, el('div', {}, z.name, el('small', {}, [c.day ? t(c.day < 0 ? 'yesterday' : 'tomorrow') : null, day, c.diff ? t('hours', { d: diffText(c.diff) }) : null].filter(Boolean).join(' · '))), el('b', {}, c.time)); }) : [el('div', { class: 'msg' }, t('noZone'))])); }
+        return sortIn('zones', el('div', { class: `zone${c.hour < 7 || c.hour >= 19 ? ' night' : ''}`, title: d.zones.length > 1 ? t('holdSort') : null }, el('div', {}, z.name, el('small', {}, [c.day ? t(c.day < 0 ? 'yesterday' : 'tomorrow') : null, day, c.diff ? t('hours', { d: diffText(c.diff) }) : null].filter(Boolean).join(' · '))), el('b', {}, c.time)), z, 'y'); }) : [el('div', { class: 'msg' }, t('noZone'))])); }
     clearTimeout(clockT); clockT = setTimeout(tick, Math.min(60020 - (now % 60000), 10000)); }; // 最多 10 秒看一次：睡眠唤醒、改系统时间后也能跟上
   shown(el('div', { class: 'card clock' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('clock')), el('span', { class: 'sp' }), btn(t('settings'), '⚙', () => flip(true))), body, grip())); tick();
 }
 const draw = { box, note, weather, clock }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
-window.dfg.on((m) => { if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
+let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
+window.dfg.on((m) => { if (document.querySelector('.sorting') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
 draw();
