@@ -173,13 +173,15 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
     } finally { store.data.update.mode = was; srv.close(); }
     return { pass: Object.values(r).every(Boolean), ...r };
   });
-  await check('W21', '卡片锁定：点锁之后标题栏不能拖、没有缩放角、主进程也不让挪和缩放；锁定存盘；解锁后恢复', async () => { const w = cards.get('clock'); const spec = () => store.data.clock; const b0 = w.getBounds();
+  await check('W21', '卡片锁定：每张卡片的锁图标一样大（14 像素）；点锁之后标题栏不能拖、没有缩放角、主进程也不让挪和缩放；锁定存盘；解锁后恢复', async () => { const w = cards.get('clock'); const spec = () => store.data.clock; const b0 = w.getBounds();
     const look = () => js(w, '(() => { const h = document.querySelector(".head"), g = document.querySelector(".grip"), l = document.querySelector(".head button.lock"); return { body: document.body.classList.contains("locked"), drag: getComputedStyle(h).webkitAppRegion, grip: g ? getComputedStyle(g).display : "none", pressed: l?.getAttribute("aria-pressed"), last: h.lastElementChild === l }; })()');
     const before = await look(); await js(w, 'document.querySelector(".head button.lock").click()'); const lockedOk = await until(() => spec().locked === true && !w.isMovable(), 4000); const on = await look();
     api.resize({ id: 'clock', w: b0.width + 60, h: b0.height + 40 }, w); await sleep(300); const sizeKept = w.getBounds().width === b0.width && w.getBounds().height === b0.height;
     await js(w, 'document.querySelector(".head button.lock").click()'); const unlockedOk = await until(() => spec().locked === false && w.isMovable(), 4000); const off = await look();
     api.resize({ id: 'clock', w: b0.width + 60, h: b0.height }, w); await sleep(300); const resizes = w.getBounds().width === b0.width + 60; api.resize({ id: 'clock', w: b0.width, h: b0.height }, w);
-    return { pass: before.pressed === 'false' && before.last && !before.body && lockedOk && on.body && on.drag === 'no-drag' && on.grip === 'none' && on.pressed === 'true' && sizeKept && unlockedOk && !off.body && off.drag === 'drag' && off.grip !== 'none' && resizes, before, on, off, sizeKept, resizes }; });
+    const sizes = {}; for (const [cid, cw] of cards) if (!cw.isDestroyed()) sizes[cid] = await js(cw, '(() => { const b = document.querySelector(".head button.lock"), i = b?.querySelector("svg"); if (!i) return null; const r = i.getBoundingClientRect(), q = b.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height), r.left >= q.left - 1 && r.right <= q.right + 1 && r.top >= q.top - 1 && r.bottom <= q.bottom + 1]; })()');
+    const sameLock = Object.values(sizes).every((x) => x && x[0] === 14 && x[1] === 14); /* 每张卡片的锁一样大（天气卡片曾被 .wx svg 放大到 46px） */
+    return { pass: sameLock && before.pressed === 'false' && before.last && !before.body && lockedOk && on.body && on.drag === 'no-drag' && on.grip === 'none' && on.pressed === 'true' && sizeKept && unlockedOk && !off.body && off.drag === 'drag' && off.grip !== 'none' && resizes, before, on, off, sizeKept, resizes, sizes }; });
   await check('W22', '汇率（本地服务器假装 ECB，不连外网）：取不到时说取不到并能重试；第一次取一年、之后只取新的几天；数值按 ECB 的数换算对；切 7 天 / 1 年走势跟着变；停在走势线上显示那天的数；没有新数据不算失败；更新失败时标明显示的是哪天的；设置里能加、删币对；历史存进数据目录', async () => {
     const r = {}, http = await import('node:http'), { tr } = await import('../ui/i18n.mjs'); const t = tr(store.data.lang); const w = cards.get('fx'); const DAY = 864e5, iso = (ms) => new Date(ms).toISOString().slice(0, 10); const today = Date.parse(iso(Date.now()));
     const days = []; for (let k = 400; k >= 0; k--) { const ms = today - k * DAY, wd = new Date(ms).getUTCDay(); if (wd && wd !== 6) days.push(iso(ms)); }
@@ -220,7 +222,7 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
   await check('W23', '卡片回到别的窗口之下：点桌面再回到窗口后、窗口最小化再还原后，每张卡片下面都没有别人的可见窗口（真 Win+D 会动用户的整个桌面，不在自检里做）', async () => {
     const other = new BrowserWindow({ width: 900, height: 700, x: 40, y: 40, show: false, title: 'W23' }); other.show(); await sleep(500); const o = win32.hwndOf(other);
     const own = () => hwnds(); const high = () => [...cards].filter(([, w]) => !w.isDestroyed() && w.isVisible() && win32.visibleBelow(w, own()).length).map(([id]) => id);
-    const r = { start: high() };
+    const r = { start: high() }; if (r.start.length) r.startBelow = win32.visibleBelow(cards.get(r.start[0]), own()).slice(0, 12);
     win32.foreground(win32.progman()); await sleep(600); win32.foreground(o); await sleep(1500); r.desktopClick = high();
     other.minimize(); await sleep(600); other.restore(); await sleep(1500); r.minRestore = high();
     other.destroy(); return { pass: !r.start.length && !r.desktopClick.length && !r.minRestore.length, ...r };

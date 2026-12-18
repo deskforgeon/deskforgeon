@@ -30,10 +30,10 @@ export function onForeground(f) { const cb = koffi.register((hook, ev, h) => { t
 /** 桌面本身（显示桌面时它在前台：这时卡片露出来是对的） */
 export const isDesktop = (h) => ['Progman', 'WorkerW'].includes(cls(h));
 const cls = (h) => { const b = new Uint16Array(128); const n = GetClassNameW(h, b, 128); return String.fromCharCode(...b.subarray(0, n)); };
-/** 在这张卡片下面的、可见的、不是桌面本身的窗口（应当只有我们自己的卡片） */
+/** 在这张卡片下面的、可见的、没最小化的普通窗口（应当没有）。同样挂在桌面名下的不算：别的桌面小工具、另开的一份本程序，谁上谁下无所谓，否则会互相往下压 */
 export function visibleBelow(win, own) {
-  const out = []; let h = num(GetWindow(hwndOf(win), 2 /* GW_HWNDNEXT */));
-  for (let i = 0; h && i < 5000; i++, h = num(GetWindow(h, 2))) if (IsWindowVisible(h) && !IsIconic(h) && !own.includes(h)) { const c = cls(h); if (!['Progman', 'WorkerW'].includes(c)) out.push(c); }
+  const out = [], pm = progman(); let h = num(GetWindow(hwndOf(win), 2 /* GW_HWNDNEXT */));
+  for (let i = 0; h && i < 5000; i++, h = num(GetWindow(h, 2))) if (IsWindowVisible(h) && !IsIconic(h) && !own.includes(h) && num(GetWindow(h, 4)) !== pm) { const c = cls(h); if (!['Progman', 'WorkerW'].includes(c)) out.push(c); }
   return out;
 }
 
