@@ -11,6 +11,8 @@ function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) 
 let locked = false; const LOCK = (on) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="${on ? 'M8 11V7a4 4 0 0 1 8 0v4' : 'M8 11V7a4 4 0 0 1 7.6-1.7'}"/></svg>`;
 function lockBtn() { const b = el('button', { class: 'lock' }); const paint = () => { b.setAttribute('aria-pressed', String(locked)); b.title = t(locked ? 'unlockCard' : 'lockCard'); b.setAttribute('aria-label', b.title); b.replaceChildren(new DOMParser().parseFromString(LOCK(locked), 'image/svg+xml').documentElement); document.body.classList.toggle('locked', locked); };
   b.onclick = async () => { locked = await call('setLock', { id, on: !locked }); paint(); }; paint(); return b; }
+/** 分组标签一行放不下时横向滚动（用户 2026-12-17 定的：标题一行、正好三排图标）；滚轮左右滚，右边渐隐表示还有 */
+function strip(tabs) { const more = () => tabs.classList.toggle('more', tabs.scrollLeft + tabs.clientWidth < tabs.scrollWidth - 2); tabs.addEventListener('wheel', (e) => { if (!e.deltaY || tabs.scrollWidth <= tabs.clientWidth) return; e.preventDefault(); tabs.scrollLeft += e.deltaY; more(); }, { passive: false }); tabs.addEventListener('scroll', more); requestAnimationFrame(more); return tabs; }
 const shown = (...kids) => { root.replaceChildren(...kids); const h = root.querySelector('.head'); if (h && !h.querySelector('.done')) h.append(lockBtn()); else document.body.classList.toggle('locked', locked); };
 
 /** 标题、分组名就地改名。save(null) = 取消 */
@@ -39,7 +41,7 @@ async function box() {
   const at = document.querySelector('.body')?.scrollTop || 0;
   const body = el('div', { class: `body${d.items.length ? ' rows' : ''}`, onclick: () => { sel.clear(); mark(); } }, d.problems ? el('div', { class: 'msg' }, t('noDesktop')) : null, d.items.length ? grid : d.problems ? null : el('div', { class: 'msg' }, t(d.active ? 'groupEmpty' : 'empty')));
   shown(dropOn(el('div', { class: `card${d.box.collapsed ? ' low' : ''}` },
-    el('div', { class: 'head' }, title, el('div', { class: 'tabs' }, tabs, btn(t('newGroup'), '+', () => call('addGroup', { id }))), btn(t('rename'), '✎', rename), btn(d.box.collapsed ? '▾' : '▴', d.box.collapsed ? '▾' : '▴', async () => { await call('collapse', { id }); box(); })), body, d.box.collapsed ? null : grip()), (ids) => call('assign', { ids, box: id, group: d.active ?? undefined })));
+    el('div', { class: 'head' }, title, strip(el('div', { class: 'tabs' }, tabs)), btn(t('newGroup'), '+', () => call('addGroup', { id })), btn(t('rename'), '✎', rename), btn(d.box.collapsed ? '▾' : '▴', d.box.collapsed ? '▾' : '▴', async () => { await call('collapse', { id }); box(); })), body, d.box.collapsed ? null : grip()), (ids) => call('assign', { ids, box: id, group: d.active ?? undefined })));
   fit(); body.scrollTop = at; mark();
   if (renaming) { const g = d.groups.find((x) => x.id === renaming), n = tabs.find((x) => x.dataset.g === renaming); renaming = null; if (n) edit(n, g.title, async (v) => { if (v !== null) await call('renameGroup', { id, group: g.id, title: v }); box(); }); }
 }

@@ -49,22 +49,22 @@ test('shellItems: 按 Windows 里的设置列出；没设过时只有回收站',
 });
 
 test('groups: 预置分组按规则；拖动优先；换盒子重新归；删分组不丢项目', () => {
-  const f = (file, o = {}) => ({ file, ...o }); const items = [f('/a.pdf'), f('/b.DOCX'), f('/c.md'), f('/d.txt'), f('/e.xlsx')];
+  const f = (file, o = {}) => ({ file, ...o }); const items = [f('/a.pdf'), f('/b.DOCX'), f('/c.md'), f('/d.txt'), f('/e.xlsx'), f('/f.epub'), f('/g.caj')];
   const docs = { id: 'docs', category: 'docs', groups: presetGroups('docs'), active: null }; const apps = { id: 'apps', category: 'apps', groups: presetGroups('apps'), active: null }; const s = { boxes: [docs, apps], overrides: {}, groupOf: {} };
   const counts = (b, l = items) => Object.fromEntries(viewOf(l, b, s.groupOf).groups.map((g) => [g.id, g.n]));
-  assert.deepEqual(counts(docs), { pdf: 1, office: 2, markdown: 1, text: 1 }); assert.deepEqual(counts(apps, [f('::{X}', { shell: true }), f('/x.lnk')]), { system: 1 });
+  assert.deepEqual(counts(docs), { pdf: 1, office: 2, text: 2, ebook: 1, docother: 1 }); assert.deepEqual(counts(apps, [f('::{X}', { shell: true }), f('/x.lnk')]), { system: 1 });
   assert.deepEqual(counts(docs, [items[0]]), { pdf: 1 }); // 空的预置分组不显示
   docs.groups.push({ id: 'g1', title: '投标' }); assert.equal(counts(docs).g1, 0); // 用户建的空分组要显示
   place(s, items[0], 'docs', { box: 'docs', group: 'g1' }); docs.active = 'g1'; assert.deepEqual(viewOf(items, docs, s.groupOf).items, [items[0]]); assert.deepEqual(s.overrides, {});
   place(s, items[0], 'docs', { box: 'docs' }); assert.equal(s.groupOf['/a.pdf'], 'g1'); // 原地放下不变
   place(s, items[1], 'docs', { box: 'docs', group: null }); assert.equal(counts(docs).office, 1);
   place(s, items[0], 'docs', { box: 'apps', group: 'g1' }); assert.deepEqual([s.overrides['/a.pdf'], s.groupOf['/a.pdf']], ['apps', undefined]); // 别的盒子的分组不算数
-  place(s, items[2], 'docs', { box: 'docs', group: 'g1' }); removeGroup(s, 'docs', 'g1'); assert.equal(docs.active, null); assert.equal(viewOf(items, docs, s.groupOf).items.length, 5); assert.equal(counts(docs).markdown, 1);
+  place(s, items[2], 'docs', { box: 'docs', group: 'g1' }); removeGroup(s, 'docs', 'g1'); assert.equal(docs.active, null); assert.equal(viewOf(items, docs, s.groupOf).items.length, 7); assert.equal(counts(docs).text, 2);
   removeGroup(s, 'docs', 'pdf'); assert.deepEqual(missingPresets(docs), ['pdf']); place(s, items[0], 'apps', { box: null }); assert.deepEqual(s.overrides, {});
 });
 test('migrate: 旧设置升级后便签、位置、归属、城市都在；升过的不再动', () => {
   const old = { version: 1, hideIcons: false, overrides: { '/a': 'docs' }, boxes: [{ id: 'docs', category: 'docs', title: '工作', x: 5, y: 6, w: 7, h: 8 }], clock: { show: true }, notes: [{ id: 'n1', text: '买菜' }], weather: { show: false, x: 1, city: { name: '长沙', region: '湖南', lat: 28.2, lon: 113 }, data: { temp: 5 } } };
-  assert.equal(migrate(old), true); assert.equal(old.hideIcons, true); assert.equal(old.boxes[0].title, '工作'); assert.equal(old.boxes[0].groups.length, 4); assert.equal(old.notes[0].text, '买菜'); assert.equal(old.overrides['/a'], 'docs');
+  assert.equal(migrate(old), true); assert.equal(old.hideIcons, true); assert.equal(old.boxes[0].title, '工作'); assert.deepEqual(old.boxes[0].groups.map((g) => g.id), ['pdf', 'office', 'text', 'ebook', 'docother']); assert.equal(old.notes[0].text, '买菜'); assert.equal(old.overrides['/a'], 'docs');
   assert.deepEqual(old.weather, { show: false, x: 1, cities: [{ id: 'c1', name: '长沙', region: '湖南', lat: 28.2, lon: 113, data: { temp: 5 }, error: null }], active: 'c1', locked: false }); assert.equal(old.notes[0].locked, false); assert.equal(old.boxes[0].locked, false);
   old.hideIcons = false; old.boxes[0].groups = []; assert.equal(migrate(old), false); assert.equal(old.hideIcons, false); assert.deepEqual(old.boxes[0].groups, []);
   const none = { version: 2, boxes: [], notes: [], clock: { show: true }, weather: { show: true, city: null, data: null } }; migrate(none, { x: 0, y: 0, width: 1920, height: 1032 }); assert.deepEqual(none.weather.cities, []);
@@ -76,7 +76,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 9); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 10); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -181,7 +181,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 9);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 10);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -317,4 +317,10 @@ test('fx: ECB 的 CSV 解析；增量从最后一天的下一天取；空内容�
   assert.deepEqual(FXM.currencies(h), ['CNY', 'EUR', 'JPY', 'USD']); assert.equal(FXM.cross(prev, 'EUR', 'EUR'), 1);
   const pts = FXM.line([1, 3, 2], 100, 20).split(' ').map((x) => x.split(',').map(Number)); assert.deepEqual(pts.map((p) => p[0]), [0, 50, 100]); assert.equal(pts[0][1], 18); assert.equal(pts[1][1], 2); // 按高低缩放，不从 0 起
   assert.equal(FXM.digits(150), 2); assert.equal(FXM.digits(7.1), 4); assert.equal(FXM.digits(0.047), 6);
+});
+
+test('migrate: 文档盒的 Markdown 组并进文本，原来拖进去的转过去；加电子书、其他；用户建的分组不动', () => {
+  const s = { version: 9, lang: 'zh-CN', boxes: [{ id: 'docs', category: 'docs', groups: [{ id: 'pdf', title: null }, { id: 'markdown', title: '笔记' }, { id: 'g1', title: '投标' }], active: 'markdown' }], notes: [], groupOf: { '/x.txt': 'markdown', '/y.pdf': 'g1' } };
+  assert.equal(migrate(s), true); assert.deepEqual(s.boxes[0].groups.map((g) => g.id), ['pdf', 'g1', 'text', 'ebook', 'docother']); assert.equal(s.boxes[0].active, 'text'); assert.deepEqual(s.groupOf, { '/x.txt': 'text', '/y.pdf': 'g1' });
+  assert.equal(categoryOf('论文.CAJ', false), 'docs'); assert.equal(categoryOf('书.epub', false), 'docs'); assert.equal(categoryOf('a.zip', false), 'other');
 });

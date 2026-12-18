@@ -1,7 +1,7 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 9;
+export const VERSION = 10;
 import { FX } from './fx.mjs';
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
 /** 更新：缺省自动（用户 2026-12-18）；bucket 是分批推送抽的号，只存在本机，不发给任何人 */
@@ -22,6 +22,11 @@ export function migrate(s, area) {
   if (s.version < 8) { for (const x of [...s.boxes, ...s.notes, s.weather, s.clock, s.sysinfo]) if (x) x.locked ??= false; s.version = 8; } // 0.5.1：卡片可以锁定（缺省不锁）
   if (s.version < 9) { // 0.6.0：汇率卡片（用户 2026-12-18）。放法同第 6 版
     const c = FX(); const copy = { ...s, boxes: s.boxes.map((b) => ({ ...b })), weather: s.weather && { ...s.weather }, clock: s.clock && { ...s.clock }, sysinfo: s.sysinfo && { ...s.sysinfo }, notes: s.notes.map((n) => ({ ...n })), fx: c }; arrange(copy, area || { x: 0, y: 0, width: 1920, height: 1040 }); s.fx = c; s.version = 9;
+  }
+  if (s.version < 10) { // 0.6.0：文档盒的 Markdown 并进文本，加电子书、其他（用户 2026-12-18）。原来拖进 Markdown 组的转到文本组
+    for (const b of s.boxes) { if (b.category !== 'docs') continue; const had = b.groups.some((g) => g.id === 'markdown'); b.groups = b.groups.filter((g) => g.id !== 'markdown'); if (had && !b.groups.some((g) => g.id === 'text')) b.groups.push({ id: 'text', title: null });
+      for (const id of ['ebook', 'docother']) if (!b.groups.some((g) => g.id === id)) b.groups.push({ id, title: null }); if (b.active === 'markdown') b.active = 'text'; }
+    for (const [f, g] of Object.entries(s.groupOf || {})) if (g === 'markdown') s.groupOf[f] = 'text'; s.version = 10;
   }
   return s.version !== from;
 }

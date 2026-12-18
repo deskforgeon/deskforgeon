@@ -5,7 +5,7 @@ import path from 'node:path';
 export const CATEGORIES = ['apps', 'folders', 'docs', 'images', 'other'];
 const EXT = {
   apps: ['.lnk', '.exe', '.url', '.appref-ms', '.msi', '.bat', '.cmd'],
-  docs: ['.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.pdf', '.txt', '.log', '.md', '.markdown', '.csv', '.rtf', '.wps', '.et', '.dps', '.odt', '.ods', '.odp'],
+  docs: ['.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.pdf', '.txt', '.log', '.md', '.markdown', '.csv', '.rtf', '.wps', '.et', '.dps', '.odt', '.ods', '.odp', '.json', '.ini', '.xml', '.yaml', '.yml', '.epub', '.mobi', '.azw', '.azw3', '.fb2', '.djvu', '.caj', '.kdh', '.nh', '.ofd', '.xps', '.oxps', '.chm'],
   images: ['.png', '.jpg', '.jpeg', '.gif', '.bmp', '.webp', '.svg', '.heic', '.tif', '.tiff', '.ico', '.psd'],
 };
 export function categoryOf(name, isDir) {

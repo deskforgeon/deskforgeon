@@ -92,12 +92,20 @@ async function openCard(id) {
 function setupCard(id, w) {
   cards.set(id, w); lock(w);
   w.once('ready-to-show', () => { if (w.isDestroyed()) return; w.setBounds(boundsOf(specOf(id))); w.setMovable(!specOf(id).locked); w.showInactive(); w.attached = win32.attachToDesktop(w); applyIcons(); });
-  for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => win32.sendToBottom(w));
+  for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => { for (const ms of [0, 100, 300]) setTimeout(() => { if (!w.isDestroyed()) win32.sendToBottom(w); }, ms); }); // 点击激活后 Windows 可能晚一点才把窗口提上来
+
   w.on('session-end', () => upd.sessionEnding()); // 关机、注销：不在这时装更新 // 点了会浮上来，立刻垫回去
   w.on('moved', () => { const s = specOf(id); if (!s) return; const b = w.getBounds(); s.x = b.x; s.y = b.y; store.touch(); });
   w.on('closed', () => { if (cards.get(id) === w) cards.delete(id); if (!quitting && wanted().includes(id)) setTimeout(() => { if (!quitting && wanted().includes(id)) openCard(id); }, 1500); }); // 资源管理器重启会带走挂在它名下的窗口
 }
 function closeCard(id) { const w = cards.get(id); cards.delete(id); if (w && !w.isDestroyed()) w.destroy(); }
+/** 卡片压在前台窗口上面就沉回去。Win+D 显示桌面再回来后，Windows 会把挂在桌面名下的卡片留在所有窗口上面（W23 复现），点窗口也压不下去。
+ * 前台一换就查（系统事件），每 3 秒的巡检再查一遍兜底；前台是桌面本身或我们自己的窗口时不动 */
+function keepDown(fg = win32.foregroundWindow()) {
+  if (!fg || win32.isDesktop(fg)) return 0;
+  const own = [...cards.values(), panel, host].filter((w) => w && !w.isDestroyed()).map(win32.hwndOf); let n = 0;
+  for (const w of cards.values()) if (!w.isDestroyed() && w.isVisible() && win32.visibleBelow(w, own).length) { win32.sendToBottom(w); n++; } return n; // 和 W3 同一个判据：卡片下面不该有别人的窗口
+}
 function syncCards() {
   const want = wanted();
   for (const id of [...cards.keys()]) if (!want.includes(id)) closeCard(id);
@@ -313,7 +321,9 @@ app.whenReady().then(async () => {
   store = new Store(path.join(dataDir, 'state.json'), defaults());
   if (migrate(S(), area())) store.touch();
   await loadShellNames(); readDesktop(); buildTray(); syncCards(); watchDesktop();
-  setInterval(() => (gate.heal && !quitting ? syncCards() : applyIcons()), 3000); // 缺了的卡片补开，图标状态跟上
+  setInterval(() => { if (gate.heal && !quitting) syncCards(); else applyIcons(); keepDown(); }, 3000); setInterval(() => { const fg = win32.foregroundWindow(); if (!fg || win32.isDesktop(fg)) return; if ([...cards.values(), panel, host].some((w) => w && !w.isDestroyed() && win32.hwndOf(w) === fg)) return;
+    if ([...cards.values()].some((w) => !w.isDestroyed() && w.isVisible() && win32.isAbove(win32.hwndOf(w), fg))) keepDown(fg); }, 1000); // 便宜的每秒一查：有卡片排在前台窗口上面才动手（Win+D 回来时系统有时不发事件）
+  win32.onForeground(() => { for (const ms of [50, 500, 1200]) setTimeout(() => keepDown(), ms); }); // 事件比窗口还原完要早，Windows 可能在那之后又把卡片放上来 // 缺了的卡片补开，图标状态跟上
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
   updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
   if (!SELFTEST) { updateFx(); setInterval(() => updateFx(), 3 * 3600000); } // 自检里由 W22 用本地服务器来触发

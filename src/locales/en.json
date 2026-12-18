@@ -63,7 +63,6 @@
     "system": "System",
     "pdf": "PDF",
     "office": "Office",
-    "markdown": "Markdown",
     "text": "Text",
     "groupEmpty": "Drag icons onto the group name above to put them here",
     "remove": "Remove",
@@ -229,7 +228,9 @@
     "fxFail": "Couldn't get exchange rates",
     "fxStale": "Update failed: showing the rates of {d}",
     "fxAttr": "ECB reference rates · {d} · for information only",
-    "fxDerived": "cross rates calculated"
+    "fxDerived": "cross rates calculated",
+    "ebook": "E-books",
+    "docother": "Other"
   },
   "cities": {
     "beijing": "Beijing",

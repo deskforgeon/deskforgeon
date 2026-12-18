@@ -25,8 +25,8 @@ const put = (rel, data = 'x') => { const f = path.join(T, rel); fs.mkdirSync(pat
 const dirs = { data: path.join(T, 'data'), desktop: path.join(T, 'desktop'), clean: path.join(T, 'clean'), out: path.join(T, 'out') };
 for (const d of [...Object.values(dirs), path.join(T, 'desktop', '项目资料'), path.join(T, 'desktop', '照片')]) fs.mkdirSync(d, { recursive: true });
 
-// 假桌面：比三排多的图标；四种预置分组（PDF、Office、Markdown、文本）都有
-for (const f of ['季度报告.docx', '预算.xlsx', '合同扫描.pdf', '说明.txt', '海边.png', '截图-2026-12-17.png', 'logo.svg', '备份.zip', '演示.mp4', '工具.exe', '一个名字特别特别长的会议纪要文件最终版.docx', '需求.md']) put(`desktop/${f}`);
+// 假桌面：比三排多的图标；文档的预置分组（PDF、Office、文本、电子书、其他）都有
+for (const f of ['季度报告.docx', '预算.xlsx', '合同扫描.pdf', '说明.txt', '海边.png', '截图-2026-12-17.png', 'logo.svg', '备份.zip', '演示.mp4', '工具.exe', '一个名字特别特别长的会议纪要文件最终版.docx', '需求.md', '论文.caj', '三体.epub']) put(`desktop/${f}`);
 const url = '[InternetShortcut]\r\nURL=https://example.com/\r\n'; put('desktop/示例网站.url', url); for (let i = 1; i <= 9; i++) put(`desktop/网站${i}.url`, url);
 // 快捷方式的图标要和各自的目标一样
 const win = process.env.SystemRoot || 'C:\\Windows';

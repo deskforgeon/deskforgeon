@@ -5,10 +5,11 @@ const RULES = {
   system: (it) => !!it.shell,
   pdf: ext('.pdf'),
   office: ext('.doc', '.docx', '.docm', '.xls', '.xlsx', '.xlsm', '.ppt', '.pptx', '.pptm', '.rtf', '.wps', '.et', '.dps', '.odt', '.ods', '.odp'),
-  markdown: ext('.md', '.markdown'),
-  text: ext('.txt', '.csv', '.log'),
+  text: ext('.txt', '.md', '.markdown', '.csv', '.log', '.json', '.ini', '.xml', '.yaml', '.yml'), // 用户 2026-12-18：Markdown 和文本合并，都是文本文件
+  ebook: ext('.epub', '.mobi', '.azw', '.azw3', '.fb2', '.djvu'),
+  docother: (it) => !it.isDir && !it.shell, // 文档盒里前面几组都不收的（CAJ、OFD、XPS、CHM，和拖进来的别的文件）。放在最后，按顺序先匹配前面的
 };
-export const PRESETS = { apps: ['system'], docs: ['pdf', 'office', 'markdown', 'text'] };
+export const PRESETS = { apps: ['system'], docs: ['pdf', 'office', 'text', 'ebook', 'docother'] };
 export const presetGroups = (category) => (PRESETS[category] || []).map((id) => ({ id, title: null }));
 export const isPreset = (id) => Object.hasOwn(RULES, id);
 export const missingPresets = (box) => (PRESETS[box.category] || []).filter((p) => !box.groups.some((g) => g.id === p));
