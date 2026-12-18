@@ -90,7 +90,7 @@ async function openCard(id) {
 }
 function setupCard(id, w) {
   cards.set(id, w); lock(w);
-  w.once('ready-to-show', () => { if (w.isDestroyed()) return; w.setBounds(boundsOf(specOf(id))); w.showInactive(); w.attached = win32.attachToDesktop(w); applyIcons(); });
+  w.once('ready-to-show', () => { if (w.isDestroyed()) return; w.setBounds(boundsOf(specOf(id))); w.setMovable(!specOf(id).locked); w.showInactive(); w.attached = win32.attachToDesktop(w); applyIcons(); });
   for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => win32.sendToBottom(w));
   w.on('session-end', () => upd.sessionEnding()); // 关机、注销：不在这时装更新 // 点了会浮上来，立刻垫回去
   w.on('moved', () => { const s = specOf(id); if (!s) return; const b = w.getBounds(); s.x = b.x; s.y = b.y; store.touch(); });
@@ -206,7 +206,9 @@ const api = {
   },
   renameBox({ id, title }) { const b = S().boxes.find((x) => x.id === id); b.title = str(title, 40).trim() || null; store.touch(); },
   collapse({ id }, w) { const b = S().boxes.find((x) => x.id === id); b.collapsed = !b.collapsed; w.setBounds(boundsOf(b)); store.touch(); return b.collapsed; },
-  resize({ id, w: nw, h: nh }, w) { const s = specOf(id); if (!s || s.collapsed) return; s.w = int(nw, 200, 1200); s.h = int(nh, 120, 1000); w.setBounds({ x: s.x, y: s.y, width: s.w, height: s.h }); store.touch(); },
+  cardLock({ id }) { return !!specOf(id)?.locked; },
+  setLock({ id, on }, w) { const s = specOf(id); if (!s) return false; s.locked = !!on; w.setMovable(!s.locked); store.touch(); return s.locked; },
+  resize({ id, w: nw, h: nh }, w) { const s = specOf(id); if (!s || s.collapsed || s.locked) return; s.w = int(nw, 200, 1200); s.h = int(nh, 120, 1000); w.setBounds({ x: s.x, y: s.y, width: s.w, height: s.h }); store.touch(); },
   note({ id }) { return S().notes.find((n) => n.id === id); },
   saveNote({ id, text, color }) { const n = S().notes.find((x) => x.id === id); if (!n) throw new Error('GONE'); if (text !== undefined) n.text = str(text, 200000); if (color !== undefined) n.color = int(color, 0, 4); store.touch(); },
   newNote(_a, w) { const b = w ? w.getBounds() : { x: 200, y: 100 }; const n = { id: 'n' + crypto.randomUUID().slice(0, 8), text: '', color: S().notes.length % 5, x: b.x + 28, y: b.y + 28, w: w ? b.width : CARD.w, h: w ? b.height : CARD.h }; S().notes.push(n); S().cardsVisible = true; store.touch(); syncCards(); return n.id; },

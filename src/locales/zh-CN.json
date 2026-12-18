@@ -40,6 +40,8 @@
     "HISTORY": "剪贴板历史没清掉",
     "CLIPBOARD_NOT_EMPTY": "剪贴板没清空",
     "done": "完成",
+    "lockCard": "锁定：防止误拖动、误缩放这张卡片",
+    "unlockCard": "已锁定：点一下解锁，才能拖动和缩放",
     "hideCard": "不显示这张卡片",
     "hideCardD": "以后在「设置」里可以再打开",
     "parts": "桌面组件",

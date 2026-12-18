@@ -6,7 +6,11 @@ import { sysCard } from './sysinfo.mjs';
 const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
 const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
 function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); const x = e.screenX - innerWidth, y = e.screenY - innerHeight; let last = 0; g.onpointermove = (m) => { if (m.timeStamp - last < 16) return; last = m.timeStamp; call('resize', { id, w: m.screenX - x, h: m.screenY - y }); }; g.onpointerup = () => { g.onpointermove = null; }; }; return g; }
-const shown = (...kids) => root.replaceChildren(...kids);
+/** 锁定（用户 2026-12-18：防止鼠标误触移动）：锁上后卡片不能拖动、不能缩放；主进程那边也不许挪（setMovable、resize 不理） */
+let locked = false; const LOCK = (on) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><rect x="5" y="11" width="14" height="10" rx="2"/><path d="${on ? 'M8 11V7a4 4 0 0 1 8 0v4' : 'M8 11V7a4 4 0 0 1 7.6-1.7'}"/></svg>`;
+function lockBtn() { const b = el('button', { class: 'lock' }); const paint = () => { b.setAttribute('aria-pressed', String(locked)); b.title = t(locked ? 'unlockCard' : 'lockCard'); b.setAttribute('aria-label', b.title); b.replaceChildren(new DOMParser().parseFromString(LOCK(locked), 'image/svg+xml').documentElement); document.body.classList.toggle('locked', locked); };
+  b.onclick = async () => { locked = await call('setLock', { id, on: !locked }); paint(); }; paint(); return b; }
+const shown = (...kids) => { root.replaceChildren(...kids); const h = root.querySelector('.head'); if (h && !h.querySelector('.done')) h.append(lockBtn()); else document.body.classList.toggle('locked', locked); };
 
 /** 标题、分组名就地改名。save(null) = 取消 */
 function edit(node, value, save) { const i = el('input', { value, maxLength: 40, 'aria-label': t('rename') }); let off = false; const done = (v) => { if (off) return; off = true; save(v); }; i.onkeydown = (e) => { if (e.isComposing) return; if (e.key === 'Enter') done(i.value); if (e.key === 'Escape') done(null); }; i.onblur = () => done(i.value); node.replaceWith(i); i.focus(); i.select(); }
@@ -88,4 +92,4 @@ async function sys() {
 const draw = { box, note, weather, clock, sysinfo: sys }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
 window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting, .held') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
-draw();
+call('cardLock', { id }).then((v) => { locked = !!v; draw(); });

@@ -64,7 +64,7 @@ test('groups: 预置分组按规则；拖动优先；换盒子重新归；删分
 test('migrate: 旧设置升级后便签、位置、归属、城市都在；升过的不再动', () => {
   const old = { version: 1, hideIcons: false, overrides: { '/a': 'docs' }, boxes: [{ id: 'docs', category: 'docs', title: '工作', x: 5, y: 6, w: 7, h: 8 }], clock: { show: true }, notes: [{ id: 'n1', text: '买菜' }], weather: { show: false, x: 1, city: { name: '长沙', region: '湖南', lat: 28.2, lon: 113 }, data: { temp: 5 } } };
   assert.equal(migrate(old), true); assert.equal(old.hideIcons, true); assert.equal(old.boxes[0].title, '工作'); assert.equal(old.boxes[0].groups.length, 4); assert.equal(old.notes[0].text, '买菜'); assert.equal(old.overrides['/a'], 'docs');
-  assert.deepEqual(old.weather, { show: false, x: 1, cities: [{ id: 'c1', name: '长沙', region: '湖南', lat: 28.2, lon: 113, data: { temp: 5 }, error: null }], active: 'c1' });
+  assert.deepEqual(old.weather, { show: false, x: 1, cities: [{ id: 'c1', name: '长沙', region: '湖南', lat: 28.2, lon: 113, data: { temp: 5 }, error: null }], active: 'c1', locked: false }); assert.equal(old.notes[0].locked, false); assert.equal(old.boxes[0].locked, false);
   old.hideIcons = false; old.boxes[0].groups = []; assert.equal(migrate(old), false); assert.equal(old.hideIcons, false); assert.deepEqual(old.boxes[0].groups, []);
   const none = { version: 2, boxes: [], notes: [], clock: { show: true }, weather: { show: true, city: null, data: null } }; migrate(none, { x: 0, y: 0, width: 1920, height: 1032 }); assert.deepEqual(none.weather.cities, []);
 });
@@ -75,7 +75,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 7); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 8); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -180,7 +180,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 7);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 8);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {

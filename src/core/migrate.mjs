@@ -1,7 +1,7 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 7;
+export const VERSION = 8;
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
 /** 更新：缺省自动（用户 2026-12-18）；bucket 是分批推送抽的号，只存在本机，不发给任何人 */
 export const UPDATE = () => ({ mode: 'auto', bucket: Math.floor(Math.random() * 100), last: null });
@@ -18,5 +18,6 @@ export function migrate(s, area) {
     const c = { ...SYSINFO() }; const copy = { ...s, boxes: s.boxes.map((b) => ({ ...b })), weather: s.weather && { ...s.weather }, clock: s.clock && { ...s.clock }, notes: s.notes.map((n) => ({ ...n })), sysinfo: c }; arrange(copy, area || { x: 0, y: 0, width: 1920, height: 1040 }); s.sysinfo = c; s.version = 6;
   }
   if (s.version < 7) { s.update ??= UPDATE(); s.version = 7; } // 0.5.0：在线更新
+  if (s.version < 8) { for (const x of [...s.boxes, ...s.notes, s.weather, s.clock, s.sysinfo]) if (x) x.locked ??= false; s.version = 8; } // 0.5.1：卡片可以锁定（缺省不锁）
   return s.version !== from;
 }

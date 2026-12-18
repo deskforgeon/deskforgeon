@@ -40,6 +40,8 @@
     "HISTORY": "clipboard history not cleared",
     "CLIPBOARD_NOT_EMPTY": "clipboard not emptied",
     "done": "Done",
+    "lockCard": "Lock: keep this card from being moved or resized by accident",
+    "unlockCard": "Locked: click to allow moving and resizing again",
     "hideCard": "Hide this card",
     "hideCardD": "You can turn it on again in Settings",
     "parts": "Desktop cards",
