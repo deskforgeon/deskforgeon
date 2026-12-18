@@ -1,0 +1,190 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { Store } from '../src/core/store.mjs';
+import { categoryOf, listDesktop, assign, shellItems } from '../src/core/desktop.mjs';
+import { targets, scan, clean } from '../src/core/cleanup.mjs';
+import { presetGroups, missingPresets, viewOf, place, removeGroup } from '../src/core/groups.mjs';
+import { arrange, untouched, CARD } from '../src/core/layout.mjs';
+import { migrate } from '../src/core/migrate.mjs';
+import { selftestAllowed } from '../src/core/selftest-guard.mjs';
+import { clockAt, diffText, findCities, CITIES, validTz, tidyNames } from '../src/ui/clock.mjs';
+import { privacyTargets, privacyScan, privacyClean } from '../src/core/privacy.mjs';
+import { sql } from '../src/core/sqlitex.mjs';
+import { refresh, forecast, searchCity, checkForecast, singleFlight } from '../src/core/weather.mjs';
+import { STR, LANGS, pickLang, tr, cityName } from '../src/ui/i18n.mjs';
+import { checkAll, checkLocale } from '../scripts/check-locales.mjs';
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-'));
+const put = (f, s = 'x') => { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, s); return f; };
+const FUTURE = Date.now() + 30 * 86400000; // ctime、birthtime 改不了，所以把「现在」往后拨
+
+test('store: 往返；坏文件另存并报出来', () => {
+  const f = path.join(tmp(), 'state.json'); const s = new Store(f, { notes: [], a: 1 }); s.data.notes.push({ text: '买菜' }); s.flush();
+  assert.equal(new Store(f, { notes: [] }).data.notes[0].text, '买菜');
+  fs.writeFileSync(f, '{"notes":[{"te'); const b = new Store(f, { notes: [] });
+  assert.equal(b.problem.code, 'STATE_UNREADABLE'); assert.equal(fs.readFileSync(b.problem.kept, 'utf8'), '{"notes":[{"te'); assert.deepEqual(b.data.notes, []);
+});
+test('desktop: 分类、快捷方式去扩展名、读不了的目录报出来、目录不变', () => {
+  const d = tmp(); for (const n of ['微信.lnk', '报告.DOCX', 'a.png', 'x.zip', 'desktop.ini']) put(path.join(d, n)); fs.mkdirSync(path.join(d, '项目.pdf'));
+  const before = fs.readdirSync(d).join(); const r = listDesktop([d, path.join(d, 'missing')]);
+  const cat = Object.fromEntries(r.items.map((i) => [i.name, i.category]));
+  assert.deepEqual(cat, { 微信: 'apps', '报告.DOCX': 'docs', 'a.png': 'images', 'x.zip': 'other', '项目.pdf': 'folders' });
+  assert.equal(r.problems[0].code, 'ENOENT'); assert.equal(fs.readdirSync(d).join(), before); assert.equal(categoryOf('noext', false), 'other');
+});
+test('assign: 用户指定优先；盒子没了回自动；一个不漏', () => {
+  const items = [{ file: '/a.png', category: 'images' }, { file: '/b.png', category: 'images' }, { file: '/c.doc', category: 'docs' }];
+  const boxes = [{ id: 'i', category: 'images' }, { id: 'o', category: 'other' }];
+  const r = assign(items, boxes, { '/a.png': 'o', '/b.png': 'deleted-box' });
+  assert.deepEqual(r.i.map((x) => x.file), ['/b.png']); assert.deepEqual(r.o.map((x) => x.file), ['/a.png', '/c.doc']);
+});
+
+test('shellItems: 按 Windows 里的设置列出；没设过时只有回收站', () => {
+  const names = (f) => shellItems(f, (s) => s.key).map((i) => i.name);
+  assert.deepEqual(names(() => null), ['recycleBin']);
+  assert.deepEqual(names((c) => (c.startsWith('{20D0') ? 0 : c.startsWith('{645F') ? 1 : null)), ['thisPc']);
+});
+
+test('groups: 预置分组按规则；拖动优先；换盒子重新归；删分组不丢项目', () => {
+  const f = (file, o = {}) => ({ file, ...o }); const items = [f('/a.pdf'), f('/b.DOCX'), f('/c.md'), f('/d.txt'), f('/e.xlsx')];
+  const docs = { id: 'docs', category: 'docs', groups: presetGroups('docs'), active: null }; const apps = { id: 'apps', category: 'apps', groups: presetGroups('apps'), active: null }; const s = { boxes: [docs, apps], overrides: {}, groupOf: {} };
+  const counts = (b, l = items) => Object.fromEntries(viewOf(l, b, s.groupOf).groups.map((g) => [g.id, g.n]));
+  assert.deepEqual(counts(docs), { pdf: 1, office: 2, markdown: 1, text: 1 }); assert.deepEqual(counts(apps, [f('::{X}', { shell: true }), f('/x.lnk')]), { system: 1 });
+  assert.deepEqual(counts(docs, [items[0]]), { pdf: 1 }); // 空的预置分组不显示
+  docs.groups.push({ id: 'g1', title: '投标' }); assert.equal(counts(docs).g1, 0); // 用户建的空分组要显示
+  place(s, items[0], 'docs', { box: 'docs', group: 'g1' }); docs.active = 'g1'; assert.deepEqual(viewOf(items, docs, s.groupOf).items, [items[0]]); assert.deepEqual(s.overrides, {});
+  place(s, items[0], 'docs', { box: 'docs' }); assert.equal(s.groupOf['/a.pdf'], 'g1'); // 原地放下不变
+  place(s, items[1], 'docs', { box: 'docs', group: null }); assert.equal(counts(docs).office, 1);
+  place(s, items[0], 'docs', { box: 'apps', group: 'g1' }); assert.deepEqual([s.overrides['/a.pdf'], s.groupOf['/a.pdf']], ['apps', undefined]); // 别的盒子的分组不算数
+  place(s, items[2], 'docs', { box: 'docs', group: 'g1' }); removeGroup(s, 'docs', 'g1'); assert.equal(docs.active, null); assert.equal(viewOf(items, docs, s.groupOf).items.length, 5); assert.equal(counts(docs).markdown, 1);
+  removeGroup(s, 'docs', 'pdf'); assert.deepEqual(missingPresets(docs), ['pdf']); place(s, items[0], 'apps', { box: null }); assert.deepEqual(s.overrides, {});
+});
+test('migrate: 旧设置升级后便签、位置、归属、城市都在；升过的不再动', () => {
+  const old = { version: 1, hideIcons: false, overrides: { '/a': 'docs' }, boxes: [{ id: 'docs', category: 'docs', title: '工作', x: 5, y: 6, w: 7, h: 8 }], clock: { show: true }, notes: [{ id: 'n1', text: '买菜' }], weather: { show: false, x: 1, city: { name: '长沙', region: '湖南', lat: 28.2, lon: 113 }, data: { temp: 5 } } };
+  assert.equal(migrate(old), true); assert.equal(old.hideIcons, true); assert.equal(old.boxes[0].title, '工作'); assert.equal(old.boxes[0].groups.length, 4); assert.equal(old.notes[0].text, '买菜'); assert.equal(old.overrides['/a'], 'docs');
+  assert.deepEqual(old.weather, { show: false, x: 1, cities: [{ id: 'c1', name: '长沙', region: '湖南', lat: 28.2, lon: 113, data: { temp: 5 }, error: null }], active: 'c1' });
+  old.hideIcons = false; old.boxes[0].groups = []; assert.equal(migrate(old), false); assert.equal(old.hideIcons, false); assert.deepEqual(old.boxes[0].groups, []);
+  const none = { version: 2, boxes: [], notes: [], clock: { show: true }, weather: { show: true, city: null, data: null } }; migrate(none, { x: 0, y: 0, width: 1920, height: 1032 }); assert.deepEqual(none.weather.cities, []);
+});
+test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小的升级时不动', () => {
+  const state = (notes) => ({ version: 3, boxes: ['apps', 'folders', 'docs', 'images', 'other'].map((id) => ({ id, w: 300, h: 210 })), weather: { show: true, w: 300, h: 210 }, clock: { show: true, w: 340, h: 210 }, notes: Array.from({ length: notes }, (_, i) => ({ id: 'n' + i, w: 300, h: 210 })) });
+  const cards = (s) => [...s.boxes, s.weather, s.clock, ...s.notes];
+  for (const [width, height] of [[2560, 1392], [1920, 1032], [1536, 816], [1366, 728], [1280, 672]]) {
+    const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
+    for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
+  }
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 5);
+  const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
+});
+test('privacy: 只清勾选的；扫描后改过的、密码、范围外的不碰；记录里没有名字；浏览器开着就跳过', async () => {
+  const L = tmp(), A = path.join(L, 'Roaming'); const R = path.join(A, 'Microsoft', 'Windows', 'Recent'); put(path.join(R, '报告.docx.lnk')); put(path.join(R, 'desktop.ini')); put(path.join(R, 'AutomaticDestinations', 'a.automaticDestinations-ms'));
+  put(path.join(L, 'Microsoft', 'Windows', 'Explorer', 'thumbcache_96.db')); put(path.join(L, 'ConnectedDevicesPlatform', 'L.x', 'ActivitiesCache.db'));
+  const P = path.join(L, 'Google', 'Chrome', 'User Data', 'Default'); for (const n of ['History', 'Visited Links', 'Login Data', 'Network/Cookies']) put(path.join(P, ...n.split('/')), 'secret');
+  const { DatabaseSync } = await import('node:sqlite'); const db = new DatabaseSync(path.join(P, 'Web Data')); db.exec("CREATE TABLE autofill (name TEXT, value TEXT); CREATE TABLE keywords (k TEXT); INSERT INTO autofill VALUES ('email', 'a@b.c'), ('phone', '1'); INSERT INTO keywords VALUES ('x');"); db.close();
+  const E = 'Sand\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer'; const tree = { [`${E}\\RunMRU`]: new Map([['a', 'notepad'], ['b', 'cmd'], ['MRUList', 'ab']]), [`${E}\\RecentDocs`]: new Map([['MRUListEx', 'x']]), [`${E}\\RecentDocs\\.docx`]: new Map([['0', '报告']]), 'Sand\\Outside': new Map([['keep', '1']]) };
+  const reg = { values: (k) => [...(tree[k] || new Map())].map(([name, d]) => ({ name, hash: d })), keys: (k) => Object.keys(tree).filter((x) => x.startsWith(k + '\\') && !x.slice(k.length + 1).includes('\\')).map((x) => x.slice(k.length + 1)), hash: (k, n) => (tree[k]?.has(n) ? tree[k].get(n) : null), del: (k, n) => { if (!tree[k]?.delete(n)) throw Object.assign(new Error('x'), { code: 'ENOENT' }); } };
+  const list = await privacyTargets({ appData: A, localAppData: L, regRoot: 'Sand', sql }); const s = await privacyScan(list, { reg, sql });
+  const by = Object.fromEntries(s.targets.map((x) => [x.id, x])); assert.deepEqual([by.recent.records, by.run.records, by.typed.records, by.timeline.records, by.thumbs.records, by['chrome:history'].records, by['chrome:cookies'].records, by['chrome:forms'].records], [3, 2, 0, 1, 1, 2, 1, 2]);
+  assert.equal(by.thumbs.on, false); assert.deepEqual([by.recent.unit, by['chrome:history'].unit, by['chrome:forms'].unit, by.run.unit], ['records', 'files', 'records', 'records']); assert.equal(by['chrome:cookies'].on, false); assert.ok(!by.edge);
+  tree[`${E}\\RunMRU`].set('b', 'changed'); const calls = []; const actions = { dns: async () => { calls.push('dns'); return { ok: true }; }, clipboard: async () => ({ ok: false, detail: 'HISTORY' }) };
+  const journalFile = path.join(L, 'j', 'p.jsonl'); await assert.rejects(privacyClean(s, ['nope'], { journalFile, reg }), /UNKNOWN_TARGET/);
+  const r = await privacyClean(s, ['recent', 'run', 'timeline', 'chrome:history', 'chrome:cookies', 'chrome:forms', 'dns', 'clipboard'], { journalFile, reg, sql, actions });
+  const res = Object.fromEntries(r.targets.map((x) => [x.id, x])); assert.equal(res.recent.done, 3); assert.equal(res.run.done, 1); assert.deepEqual(res.run.notDone, { CHANGED: 1 }); assert.equal(res['chrome:forms'].done, 2); assert.deepEqual(res.clipboard.notDone, { HISTORY: 1 }); assert.deepEqual(calls, ['dns']);
+  assert.deepEqual([...tree[`${E}\\RunMRU`].keys()], ['b']); assert.equal(tree[`${E}\\RecentDocs\\.docx`].size, 0); assert.equal(tree['Sand\\Outside'].size, 1);
+  assert.deepEqual(fs.readdirSync(R).sort(), ['AutomaticDestinations', 'desktop.ini']); assert.ok(fs.existsSync(path.join(L, 'Microsoft', 'Windows', 'Explorer', 'thumbcache_96.db'))); assert.ok(fs.existsSync(path.join(P, 'Login Data'))); assert.ok(!fs.existsSync(path.join(P, 'Network', 'Cookies')));
+  const db2 = new DatabaseSync(path.join(P, 'Web Data')); assert.deepEqual([db2.prepare('SELECT count(*) n FROM autofill').get().n, db2.prepare('SELECT count(*) n FROM keywords').get().n], [0, 1]); db2.close();
+  assert.doesNotMatch(fs.readFileSync(journalFile, 'utf8'), /报告|notepad|a@b\.c|History|Cookies/);
+  put(path.join(P, 'History')); const s2 = await privacyScan(await privacyTargets({ appData: A, localAppData: L, regRoot: 'Sand', sql }), { reg, sql, running: new Set(['chrome.exe']) });
+  assert.equal(s2.targets.find((x) => x.id === 'chrome:history').blocked, 'APP_RUNNING'); const r2 = await privacyClean(s2, ['chrome:history'], { journalFile, reg, sql, running: new Set(['chrome.exe']) }); assert.deepEqual(r2.skipped, ['chrome:history']); assert.ok(fs.existsSync(path.join(P, 'History')));
+});
+test('clock: 夏令时、跨日、半小时时区；内置城市时区都有效', () => {
+  const at = (tz, iso) => clockAt(tz, Date.parse(iso), 'Asia/Shanghai'); const c = (time, day, diff) => ({ time, day, diff }); const strip = ({ hour, ...x }) => x;
+  assert.deepEqual(strip(at('America/New_York', '2026-12-17T14:00:00Z')), c('09:00', 0, -780)); assert.deepEqual(strip(at('America/New_York', '2026-07-01T03:00:00Z')), c('23:00', -1, -720));
+  assert.deepEqual(strip(at('Asia/Kolkata', '2026-12-17T00:00:00Z')), c('05:30', 0, -150)); assert.deepEqual(strip(at('Pacific/Auckland', '2026-12-17T12:00:00Z')), c('01:00', 1, 300)); assert.equal(at('Asia/Shanghai', '2026-12-17T16:00:00Z').time, '00:00');
+  assert.equal(diffText(-150), '−2:30'); assert.equal(diffText(300), '+5'); for (const x of CITIES) assert.ok(validTz(x.tz), x.key); assert.equal(validTz('Nowhere/X'), false); assert.equal(validTz(undefined), false);
+  assert.deepEqual(findCities('sao p').map((x) => x.key), ['saopaulo']); assert.equal(findCities('伦敦')[0].tz, 'Europe/London'); assert.deepEqual(findCities(' '), []);
+  const l = [{ name: '倫敦', tz: 'Europe/London' }, { name: '倫敦', tz: 'America/Toronto' }]; assert.deepEqual(tidyNames(l, 'london', 'zh').map((x) => x.name), ['伦敦', '倫敦']); assert.equal(tidyNames([l[1]], '伦敦', 'zh')[0].name, '倫敦');
+});
+
+async function setup() {
+  const L = tmp(); const temp = path.join(L, 'Temp'); put(path.join(temp, 'old.tmp'), 'a'.repeat(1000)); put(path.join(temp, 'sub', 'b.log'), 'b'.repeat(500));
+  const outside = tmp(); put(path.join(outside, 'precious.txt'), 'keep'); fs.symlinkSync(outside, path.join(temp, 'link'), 'junction');
+  const U = path.join(L, 'Google', 'Chrome', 'User Data'); put(path.join(U, 'Default', 'Cache', 'Cache_Data', 'f_1'), 'c'.repeat(300)); for (const n of ['Cookies', 'History', 'Login Data']) put(path.join(U, 'Default', n), 'secret');
+  return { L, temp, outside, U, list: await targets({ localAppData: L, temp }), journalFile: path.join(L, 'j', 'clean.jsonl') };
+}
+test('cleanup: 只删勾选的；联接点不跟；Cookie、历史、密码不碰；释放量等于核对过的', async () => {
+  const x = await setup(); const s = await scan(x.list, { now: FUTURE });
+  assert.equal(s.targets.find((t) => t.id === 'temp').bytes, 1500);
+  const r = await clean(s, ['temp'], { journalFile: x.journalFile });
+  assert.equal(r.deleted, 2); assert.equal(r.freed, 1500); assert.equal(r.mismatches, 0);
+  assert.ok(fs.existsSync(path.join(x.outside, 'precious.txt'))); assert.ok(fs.existsSync(path.join(x.U, 'Default', 'Cache', 'Cache_Data', 'f_1')), '没勾的不删');
+  const r2 = await clean(s, ['chrome'], { journalFile: x.journalFile }); assert.equal(r2.deleted, 1);
+  for (const n of ['Cookies', 'History', 'Login Data']) assert.ok(fs.existsSync(path.join(x.U, 'Default', n)));
+  const j = fs.readFileSync(x.journalFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); assert.equal(j[0].kind, 'intent');
+});
+test('cleanup: 新文件不列；扫描后变过的、中途换成联接点的不删', async () => {
+  const x = await setup(); const fresh = await scan(x.list); assert.equal(fresh.targets.find((t) => t.id === 'temp').files.length, 0); assert.equal(fresh.targets.find((t) => t.id === 'temp').recent, 2);
+  const s = await scan(x.list, { now: FUTURE }); fs.appendFileSync(path.join(x.temp, 'old.tmp'), 'more');
+  // 扫描之后 sub 被换成指向外面的联接点，里面有个同名、同大小、同时间的文件
+  const b = path.join(x.temp, 'sub', 'b.log'); const st = fs.statSync(b); const evil = put(path.join(x.outside, 'b.log'), 'b'.repeat(500));
+  const f = s.targets.find((t) => t.id === 'temp').files.find((q) => q.p.endsWith('b.log')); fs.utimesSync(evil, st.atime, st.mtime); f.mtimeMs = fs.lstatSync(evil).mtimeMs;
+  fs.rmSync(path.join(x.temp, 'sub'), { recursive: true }); fs.symlinkSync(x.outside, path.join(x.temp, 'sub'), 'junction');
+  const r = await clean(s, ['temp'], { journalFile: x.journalFile });
+  assert.equal(r.deleted, 0); assert.deepEqual(r.notDeleted, { CHANGED: 1, OUTSIDE: 1 }); assert.ok(fs.existsSync(evil));
+});
+test('cleanup: 删除动作什么都没做时，核对抓得住', async () => {
+  const x = await setup(); const s = await scan(x.list, { now: FUTURE }); const r = await clean(s, ['temp'], { journalFile: x.journalFile, unlink: async () => {} });
+  assert.equal(r.deleted, 0); assert.equal(r.freed, 0); assert.equal(r.mismatches, 2);
+});
+test('cleanup: 浏览器在运行就整类不删；没扫过的类别拒绝', async () => {
+  const x = await setup(); const running = new Set(['chrome.exe']); const s = await scan(x.list, { now: FUTURE, running }); assert.equal(s.targets.find((t) => t.id === 'chrome').blocked, 'APP_RUNNING');
+  const r = await clean(s, ['chrome'], { journalFile: x.journalFile, running }); assert.equal(r.deleted, 0); assert.equal(r.skippedTargets[0].code, 'APP_RUNNING');
+  await assert.rejects(clean(s, ['documents'], { journalFile: x.journalFile }), /UNKNOWN_TARGET/);
+});
+
+const ok = (b) => async () => ({ ok: true, json: async () => b });
+const GOOD = { current: { temperature_2m: -3.2, weather_code: 71, relative_humidity_2m: 40, wind_speed_10m: 9 }, daily: { time: ['2026-12-17', '2026-12-18', '2026-12-19', '2026-12-20'], weather_code: [71, 0, 3, 95], temperature_2m_max: [0, 1, 2, 3], temperature_2m_min: [-5, -4, -3, -2] } };
+test('weather: 解析；失败保留旧数据并带错误；缺数不当成 0', async () => {
+  const d = await forecast(ok(GOOD), { lat: 1, lon: 2 }); assert.equal(d.temp, -3.2); assert.equal(d.kind, 'snow'); assert.equal(d.days[3].kind, 'storm');
+  const bad = await refresh(async () => { throw new Error('offline'); }, {}, d); assert.equal(bad.error, 'offline'); assert.equal(bad.data, d);
+  assert.deepEqual(await refresh(async () => ({ ok: false, status: 503 }), {}, null), { data: null, error: 'HTTP 503' });
+  assert.equal((await refresh(ok({ current: {}, daily: {} }), {}, null)).error, 'BAD_DATA'); assert.deepEqual(await searchCity(ok({}), 'zzz', 'zh'), []);
+});
+test('i18n: 每份语言文件都合格；我们维护的中英文齐全；缺词显示英文；系统语言选得对', async () => {
+  const all = await checkAll(); assert.deepEqual(Object.fromEntries(Object.entries(all).map(([k, v]) => [k, v.errors])), { en: [], 'zh-CN': [] });
+  assert.deepEqual(LANGS.map((l) => l.id).sort(), ['en', 'zh-CN']);
+  const en = { strings: { a: 'Hi {n}', b: 'Bye' }, cities: { x: 'X' } };
+  assert.deepEqual(checkLocale('de', { _meta: { name: 'Deutsch', english: 'German' }, strings: { a: 'Hallo {n}' }, cities: {} }, en).errors, []);
+  assert.equal(checkLocale('de', { _meta: { name: 'Deutsch', english: 'German' }, strings: { a: 'Hallo' } }, en).errors.length, 1, '占位符丢了');
+  assert.equal(checkLocale('de', { _meta: { name: 'Deutsch', english: 'German' }, strings: { zzz: 'z' } }, en).errors.length, 1, '多出来的键');
+  assert.equal(checkLocale('german', { _meta: { name: 'Deutsch', english: 'German' } }, en).errors.length, 1, '文件名不是语言代码');
+  assert.equal(checkLocale('de', { _meta: { name: 'Deutsch', english: 'German' }, strings: { a: 'Hallo {n}' } }, en).coverage, 33);
+  assert.equal(pickLang('zh-CN'), 'zh-CN'); assert.equal(pickLang('zh'), 'zh-CN'); assert.equal(pickLang('zh-TW'), 'zh-CN'); assert.equal(pickLang('en-US'), 'en'); assert.equal(pickLang('de-DE'), 'en'); assert.equal(pickLang(undefined), 'en');
+  assert.equal(tr('zh-CN')('weather'), '天气'); assert.equal(tr('de')('weather'), 'Weather'); assert.equal(tr('zh-CN')('stale', { t: '9:00' }), '更新失败，这是 9:00 的数据');
+  assert.equal(cityName('london', 'zh-CN'), '伦敦'); assert.equal(cityName('london', 'fr'), 'London');
+});
+test('weather: 数据先查再用；同一城市同时只发一个请求', async () => {
+  const good = { current: { temperature_2m: 1, weather_code: 3, relative_humidity_2m: 50, wind_speed_10m: 4 }, daily: { time: ['2026-12-18', '2026-12-19', '2026-12-20', '2026-12-21'], weather_code: [3, null, 61, 0], temperature_2m_max: [5, 6, 7, 8], temperature_2m_min: [0, 1, 2, 3] } };
+  assert.equal(checkForecast(good), good);
+  const broken = (f) => { const d = structuredClone(good); f(d); assert.throws(() => checkForecast(d), /BAD_DATA/); };
+  broken((d) => delete d.current.relative_humidity_2m); broken((d) => { d.current.wind_speed_10m = '4'; }); broken((d) => { d.current.weather_code = null; });
+  broken((d) => d.daily.temperature_2m_max.pop()); broken((d) => { d.daily.temperature_2m_min[2] = null; }); broken((d) => { d.daily.time[0] = 'tomorrow'; }); broken((d) => { d.daily.weather_code = [3]; });
+  const prev = { temp: 9 }; const r = await refresh(ok({ ...good, current: { ...good.current, temperature_2m: NaN } }), {}, prev); assert.equal(r.data, prev); assert.equal(r.error, 'BAD_DATA');
+  const once = singleFlight(); let calls = 0, open; const slow = () => { calls++; return new Promise((y) => { open = y; }); };
+  const a = once('c1', slow), b = once('c1', slow), c = once('c2', async () => 'other'); await Promise.resolve(); open('done');
+  assert.deepEqual(await Promise.all([a, b, c]), ['done', 'done', 'other']); assert.equal(calls, 1);
+  assert.equal(await once('c1', async () => 'again'), 'again', '上一次结束后可以再发');
+  const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
+});
+test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 5);
+  const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
+});
+test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
+  const ok = ['electron.exe', '.', '--selftest', '--data', 'a', '--desktop', 'b', '--clean-root', 'c', '--out', 'd', '--reg-root', 'Software\\Deskforgeon\\SelfTest\\x1-dev'];
+  assert.equal(selftestAllowed(ok), true); assert.equal(selftestAllowed(['electron.exe', '.', '--selftest']), false);
+  for (const n of ['--data', '--desktop', '--clean-root', '--out', '--reg-root']) { const a = [...ok]; a.splice(a.indexOf(n), 2); assert.equal(selftestAllowed(a), false, n); }
+  for (const k of ['Software\\Microsoft', 'Software\\Deskforgeon\\SelfTest', 'Software\\Deskforgeon\\SelfTest\\..\\x', 'Software\\Deskforgeon\\SelfTest\\a\\b', 'Software\\Deskforgeon\\SelfTest\\..']) { const a = [...ok]; a[a.length - 1] = k; assert.equal(selftestAllowed(a), false, k); }
+  const a = [...ok]; a[a.indexOf('--data') + 1] = '--desktop'; assert.equal(selftestAllowed(a), false, '值缺了被下一个开关顶上');
+});

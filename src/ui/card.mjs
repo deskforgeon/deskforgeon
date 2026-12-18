@@ -1,0 +1,75 @@
+import { el, call, wxIcon } from './dom.mjs';
+import { tr, intlTag } from './i18n.mjs';
+import { clockAt, diffText } from './clock.mjs';
+import { places } from './places.mjs';
+const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
+const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
+function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); const x = e.screenX - innerWidth, y = e.screenY - innerHeight; let last = 0; g.onpointermove = (m) => { if (m.timeStamp - last < 16) return; last = m.timeStamp; call('resize', { id, w: m.screenX - x, h: m.screenY - y }); }; g.onpointerup = () => { g.onpointermove = null; }; }; return g; }
+const shown = (...kids) => root.replaceChildren(...kids);
+
+/** 标题、分组名就地改名。save(null) = 取消 */
+function edit(node, value, save) { const i = el('input', { value, maxLength: 40, 'aria-label': t('rename') }); let off = false; const done = (v) => { if (off) return; off = true; save(v); }; i.onkeydown = (e) => { if (e.isComposing) return; if (e.key === 'Enter') done(i.value); if (e.key === 'Escape') done(null); }; i.onblur = () => done(i.value); node.replaceWith(i); i.focus(); i.select(); }
+/** 盒子只显示整排图标，不露半排：一排 85 = 图标格 83 + 间隔 2（style.css 的 .it、.grid） */
+const ROW = 85; function fit() { const b = document.querySelector('.body.rows'); if (!b) return; const room = b.parentElement.clientHeight - b.previousElementSibling.offsetHeight; b.style.maxHeight = `${Math.max(1, Math.floor(room / ROW)) * ROW}px`; }
+addEventListener('resize', fit);
+const DRAG = 'application/x-dfg'; const sel = new Set(); let anchor = null, renaming = null, turn = 0;
+/** 能接住拖来的图标的地方 */
+const dropOn = (node, f) => { node.addEventListener('dragover', (e) => { if (e.dataTransfer.types.includes(DRAG)) { e.preventDefault(); e.stopPropagation(); node.classList.add('drop'); } }); node.addEventListener('dragleave', (e) => { if (!node.contains(e.relatedTarget)) node.classList.remove('drop'); }); node.addEventListener('drop', (e) => { e.preventDefault(); e.stopPropagation(); node.classList.remove('drop'); const x = e.dataTransfer.getData(DRAG); if (x) { sel.clear(); f(JSON.parse(x)); } }); return node; };
+
+async function box() {
+  const my = ++turn; const d = await call('box', { id }); if (my !== turn) return; // 有更新的一次在画了
+  const name = d.box.title || t(d.box.category); const order = d.items.map((i) => i.id); for (const x of sel) if (!order.includes(x)) sel.delete(x);
+  const pick = async (group) => { sel.clear(); await call('pickGroup', { id, group }); box(); };
+  // 看全部时标题用来拖动卡片；看某个分组时点标题回到全部
+  const title = d.active ? el('button', { class: 'name back', title: t('showAll'), onclick: () => pick(null) }, name, el('span', { class: 'n' }, String(d.total))) : el('span', { class: 'name' }, name, el('span', { class: 'n' }, String(d.total)));
+  const rename = () => edit(title, name, async (v) => { if (v !== null) await call('renameBox', { id, title: v === t(d.box.category) ? '' : v }); box(); });
+  const tabs = d.groups.map((g) => { const n = dropOn(el('button', { class: 'tab', 'aria-pressed': String(g.id === d.active), title: g.title, onclick: () => pick(g.id === d.active ? null : g.id), oncontextmenu: () => call('groupMenu', { id, group: g.id }) }, el('span', {}, g.title), el('span', { class: 'n' }, String(g.n))), (ids) => call('assign', { ids, box: id, group: g.id })); n.dataset.g = g.id; return n; });
+  const mark = () => { for (const n of grid.children) n.classList.toggle('sel', sel.has(n.dataset.id)); };
+  const click = (e, x) => { // 和资源管理器一样：Ctrl 加减，Shift 连选
+    if (e.shiftKey && anchor && order.includes(anchor)) { const [a, b] = [order.indexOf(anchor), order.indexOf(x)].sort((p, q) => p - q); if (!e.ctrlKey) sel.clear(); order.slice(a, b + 1).forEach((y) => sel.add(y)); } else { if (e.ctrlKey) { if (!sel.delete(x)) sel.add(x); } else { sel.clear(); sel.add(x); } anchor = x; } mark(); };
+  const only = (x) => { if (!sel.has(x)) { sel.clear(); sel.add(x); anchor = x; mark(); } return order.filter((y) => sel.has(y)); };
+  const grid = el('div', { class: 'grid' }, d.items.map((it) => { const open = async () => { const r = await call('openItem', { id: it.id }); if (r.error) { n.querySelector('span').textContent = t('openFailed'); setTimeout(box, 2500); } };
+    const n = el('div', { class: 'it', tabIndex: 0, title: it.name, draggable: true, role: 'button', onclick: (e) => { e.stopPropagation(); click(e, it.id); }, ondblclick: open, onkeydown: (e) => { if (e.key === 'Enter') open(); if (e.key === 'a' && e.ctrlKey) { e.preventDefault(); order.forEach((y) => sel.add(y)); mark(); } }, oncontextmenu: () => call('itemMenu', { id: it.id, ids: only(it.id) }), ondragstart: (e) => { e.dataTransfer.setData(DRAG, JSON.stringify(only(it.id))); e.dataTransfer.effectAllowed = 'move'; } }, it.icon ? el('img', { src: it.icon, alt: '' }) : el('div', { class: 'noicon' }), el('span', {}, it.name)); n.dataset.id = it.id; return n; }));
+  const at = document.querySelector('.body')?.scrollTop || 0;
+  const body = el('div', { class: `body${d.items.length ? ' rows' : ''}`, onclick: () => { sel.clear(); mark(); } }, d.problems ? el('div', { class: 'msg' }, t('noDesktop')) : null, d.items.length ? grid : d.problems ? null : el('div', { class: 'msg' }, t(d.active ? 'groupEmpty' : 'empty')));
+  shown(dropOn(el('div', { class: `card${d.box.collapsed ? ' low' : ''}` },
+    el('div', { class: 'head' }, title, el('div', { class: 'tabs' }, tabs, btn(t('newGroup'), '+', () => call('addGroup', { id }))), btn(t('rename'), '✎', rename), btn(d.box.collapsed ? '▾' : '▴', d.box.collapsed ? '▾' : '▴', async () => { await call('collapse', { id }); box(); })), body, d.box.collapsed ? null : grip()), (ids) => call('assign', { ids, box: id, group: d.active ?? undefined })));
+  fit(); body.scrollTop = at; mark();
+  if (renaming) { const g = d.groups.find((x) => x.id === renaming), n = tabs.find((x) => x.dataset.g === renaming); renaming = null; if (n) edit(n, g.title, async (v) => { if (v !== null) await call('renameGroup', { id, group: g.id, title: v }); box(); }); }
+}
+const PAPER = ['rgba(252,232,160,.96)', 'rgba(203,232,214,.96)', 'rgba(206,224,244,.96)', 'rgba(246,212,203,.96)', 'rgba(236,236,230,.96)'];
+async function note() {
+  const n = await call('note', { id }); if (!n) return; let color = n.color; const ta = el('textarea', { value: n.text, placeholder: t('notePh'), spellcheck: false, maxLength: 200000 });
+  const err = el('div', { class: 'err', hidden: true, role: 'alert' }); const save = (a) => call('saveNote', { id, ...a }).then(() => { err.hidden = true; }, () => { err.textContent = t('failed'); err.hidden = false; }); ta.oninput = () => save({ text: ta.value });
+  const card = el('div', { class: 'card note', style: `--p:${PAPER[color]}` }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('note')), el('span', { class: 'sp' }), btn('◐', '◐', () => { color = (color + 1) % PAPER.length; card.style.setProperty('--p', PAPER[color]); save({ color }); }), btn(t('newNote'), '+', () => call('newNote')), btn(t('delNote'), '×', () => call('deleteNote', { id }))), ta, err, grip()); shown(card);
+}
+/** 每张卡片的设置只在自己这里：点 ⚙ 翻过来，点完成翻回去（用户 2026-12-17：全局设置页不该随组件变多而变长） */
+let setting = false; const flip = (on) => { setting = on; draw(); };
+function settingsView(key, list, rows) {
+  shown(el('div', { class: 'card setting' }, el('div', { class: 'head' }, el('span', { class: 'name' }, `${t(key)} · ${t('settings')}`), el('span', { class: 'sp' }), el('button', { class: 'done', onclick: () => flip(false) }, t('done'))),
+    el('div', { class: 'body' }, places({ t, lang, list, rows, redraw: () => draw() }), el('button', { class: 'hide', title: t('hideCardD'), onclick: () => call('set', { key: key === 'weather' ? 'showWeather' : 'showClock', value: false }) }, t('hideCard'))), grip()));
+}
+async function weather() {
+  const my = ++turn; const d = await call('weather'); if (my !== turn) return; if (setting) return settingsView('weather', 'cities', d.cities); const x = d.data; let body;
+  const pick = async (c) => { await call('pickCity', { id: c }); weather(); };
+  const head = el('div', { class: 'head' }, d.cities.length > 1 ? el('div', { class: 'tabs' }, d.cities.map((c) => el(c.id === d.active ? 'span' : 'button', { class: 'tab', 'aria-pressed': c.id === d.active ? null : 'false', 'aria-current': c.id === d.active ? 'true' : null, title: c.name, onclick: c.id === d.active ? null : () => pick(c.id) }, el('span', {}, c.name), el('span', { class: 'n' }, c.temp === null ? '–' : `${Math.round(c.temp)}°`)))) : [el('span', { class: 'name' }, d.city?.name || t('weather')), el('span', { class: 'sp' })], btn(t('settings'), '⚙', () => flip(true)));
+  const time = (ms) => new Date(ms).toLocaleString(intlTag(lang), { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  if (!d.city) body = [el('div', { class: 'msg' }, el('button', { class: 'act', onclick: () => flip(true) }, t('setCity')))];
+  else if (!x) body = [el('div', { class: 'msg' }, d.error ? [el('div', { role: 'alert' }, t('wxFail')), el('br'), el('button', { class: 'act', onclick: () => call('retryWeather') }, t('retry'))] : '…')];
+  else body = [d.error ? el('div', { class: 'stale', role: 'alert' }, t('stale', { t: time(x.at) })) : null, el('div', { class: 'now' }, wxIcon(x.kind, t(x.kind)), el('b', {}, `${Math.round(x.temp)}°`), el('div', {}, t(x.kind), el('small', {}, `${t('humidity')} ${x.humidity}% · ${t('wind')} ${Math.round(x.wind)} km/h`))),
+    el('div', { class: 'days' }, x.days.map((y, i) => el('div', {}, el('i', {}, i ? new Date(y.date + 'T12:00').toLocaleDateString(intlTag(lang), { weekday: 'short' }) : t('today')), wxIcon(y.kind, t(y.kind)), `${Math.round(y.max)}° `, el('i', {}, `${Math.round(y.min)}°`)))), el('button', { class: 'attr', onclick: () => call('attribution') }, d.attribution)];
+  shown(el('div', { class: 'card wx' }, head, el('div', { class: 'body' }, body), grip()));
+}
+let clockT;
+async function clock() {
+  const my = ++turn; const d = await call('clock'); if (my !== turn) return; clearTimeout(clockT); if (setting) return settingsView('clock', 'zones', d.zones); const loc = intlTag(lang); let last = '';
+  const body = el('div', { class: 'body' }); const tick = () => {
+    const now = Date.now(); const key = new Date(now).toString().slice(0, 21); if (key !== last) { last = key;
+      body.replaceChildren(...(d.zones.length ? d.zones.map((z) => { const c = clockAt(z.tz, now); const day = new Intl.DateTimeFormat(loc, { timeZone: z.tz || undefined, month: 'short', day: 'numeric', weekday: 'short' }).format(now);
+        return el('div', { class: `zone${c.hour < 7 || c.hour >= 19 ? ' night' : ''}` }, el('div', {}, z.name, el('small', {}, [c.day ? t(c.day < 0 ? 'yesterday' : 'tomorrow') : null, day, c.diff ? t('hours', { d: diffText(c.diff) }) : null].filter(Boolean).join(' · '))), el('b', {}, c.time)); }) : [el('div', { class: 'msg' }, t('noZone'))])); }
+    clearTimeout(clockT); clockT = setTimeout(tick, Math.min(60020 - (now % 60000), 10000)); }; // 最多 10 秒看一次：睡眠唤醒、改系统时间后也能跟上
+  shown(el('div', { class: 'card clock' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('clock')), el('span', { class: 'sp' }), btn(t('settings'), '⚙', () => flip(true))), body, grip())); tick();
+}
+const draw = { box, note, weather, clock }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
+window.dfg.on((m) => { if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
+draw();

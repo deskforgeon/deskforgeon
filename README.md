@@ -1,0 +1,41 @@
+# Deskforgeon
+
+Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
+
+简体中文：Windows 免费桌面工具——收纳盒（替代杂乱的桌面图标）、天气、世界时间、便签、垃圾清理、隐私清理。没有广告、弹窗和账号。
+
+## What it does
+
+- **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Markdown, your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
+- **Weather** for several cities, and a **world clock**.
+- **Notes** that save as you type.
+- **Cleanup** – temporary files, crash dumps, browser caches.
+- **Privacy cleanup** – your own account's recent files, Run/address-bar/search history, activity history, clipboard, DNS cache, and per-browser history, cookies and form data. No administrator rights; browser passwords are never touched.
+
+Every cleanup works the same way: scan, show what was found, you tick, each item is re-checked, deleted, and only counted once it is verified gone. The cleanup log keeps counts only, never names, paths or URLs.
+
+## Build and test
+
+Requires Windows and Node.js 24. Tested on Windows 11; Windows 10 is not tested yet.
+
+```
+npm ci
+npm test              # core tests (also run on Linux/macOS)
+npm run selftest      # the app on your real desktop, in generated folders and a sandbox registry key
+npm start             # run it
+npm run installer     # build dist\Deskforgeon-Setup-<version>.exe
+```
+
+`npm run selftest` never touches your desktop files, temp folder or usage records: it builds a fake desktop and fake cleanup folders, uses the registry key `HKCU\Software\Deskforgeon\SelfTest` and deletes it afterwards. The app refuses `--selftest` without those folders.
+
+## Translations
+
+Each language is one file in [`src/locales/`](src/locales/). We maintain English and Simplified Chinese; other languages are welcome as pull requests – see [`src/locales/README.md`](src/locales/README.md).
+
+## Weather data
+
+Weather data by [Open-Meteo.com](https://open-meteo.com/) (CC BY 4.0). Its free API is for non-commercial use only; builds that are sold or used commercially must use another source (`scripts/release-check.mjs` blocks a release on the free API).
+
+## License
+
+GPL-3.0-only. See [LICENSE](LICENSE).

@@ -1,0 +1,266 @@
+import { app, BrowserWindow, Tray, Menu, ipcMain, shell, screen, net, dialog, nativeImage, clipboard } from 'electron';
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFile, spawn } from 'node:child_process';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { Store } from '../core/store.mjs';
+import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES } from '../core/desktop.mjs';
+import { targets, scan, clean } from '../core/cleanup.mjs';
+import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
+import { arrange, CARD } from '../core/layout.mjs';
+import { migrate, VERSION } from '../core/migrate.mjs';
+import { tidyNames, validTz, zoneName, CITIES } from '../ui/clock.mjs';
+import { selftestAllowed, SANDBOX_KEY } from '../core/selftest-guard.mjs';
+import { PROVIDER, refresh, searchCity, singleFlight } from '../core/weather.mjs';
+const wxOnce = singleFlight();
+import { LOCALES } from '../locales/index.mjs';
+import { pickLang, tr } from '../ui/i18n.mjs';
+import * as win32 from './win32.mjs';
+import * as reg from './reg.mjs';
+import { privacyTargets, privacyScan, privacyClean } from '../core/privacy.mjs';
+import { sql } from '../core/sqlitex.mjs';
+import { shellName, shellImage } from './icons.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url)); const UI = path.join(HERE, '..', 'ui');
+const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
+const SELFTEST = process.argv.includes('--selftest');
+if (SELFTEST && !selftestAllowed(process.argv)) { console.error('--selftest only runs in generated folders: use `npm run selftest` (scripts/selftest.mjs).'); process.exit(2); }
+if (!process.argv.includes('--gpu')) app.disableHardwareAcceleration(); // 卡片几乎不动，省掉显卡进程的内存
+// 用户数据放自己的目录，不和 Electron 的缓存、安装目录混（ADR 0005）
+const LOCAL = process.env.LOCALAPPDATA || app.getPath('appData');
+const dataDir = path.resolve(arg('--data') || path.join(LOCAL, 'Deskforgeon Data'));
+if (arg('--data')) app.setPath('userData', path.join(dataDir, 'electron'));
+const desktopDirs = () => (arg('--desktop') ? [path.resolve(arg('--desktop'))] : [app.getPath('desktop'), path.join(process.env.PUBLIC || 'C:\\Users\\Public', 'Desktop')]);
+if (!app.requestSingleInstanceLock()) app.quit();
+
+let store, tray, panel, quitting = false, timerWx, lastScan = null, busy = false;
+const cards = new Map(); // id → BrowserWindow
+const S = () => store.data; const t = (k, v) => tr(S().lang)(k, v);
+const iconCache = new Map(); let itemsById = new Map(); let desktop = { items: [], problems: [], byBox: {} };
+const idOf = (file) => crypto.createHash('sha1').update(file).digest('hex').slice(0, 16);
+
+const area = () => screen.getPrimaryDisplay().workArea;
+function defaults() {
+  const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, overrides: {}, groupOf: {},
+    boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false })),
+    weather: { show: true, cities: [], active: null }, notes: [{ id: 'n1', text: '', color: 0 }],
+    clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] } }; // 伦敦、纽约是按惯例放的，可删
+  arrange(s, area()); return s;
+}
+function arrangeCards() { arrange(S(), area()); for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); store.touch(); }
+const specOf = (id) => (id === 'weather' || id === 'clock' ? S()[id] : S().boxes.find((b) => b.id === id) || S().notes.find((n) => n.id === id));
+const kindOfCard = (id) => (id === 'weather' || id === 'clock' ? id : S().boxes.some((b) => b.id === id) ? 'box' : 'note');
+const wanted = () => (S().cardsVisible ? [...S().boxes.map((b) => b.id), ...S().notes.map((n) => n.id), ...['weather', 'clock'].filter((k) => S()[k].show)] : []);
+/** 换了显示器、分辨率后，卡片不能落在屏幕外 */
+function onScreen(s) { const a = screen.getDisplayMatching({ x: s.x, y: s.y, width: s.w, height: s.h }).workArea; const w = Math.min(s.w, a.width), h = Math.min(s.h, a.height); return { x: Math.round(Math.min(Math.max(s.x, a.x), a.x + a.width - w)), y: Math.round(Math.min(Math.max(s.y, a.y), a.y + a.height - h)), width: w, height: h }; }
+const HEAD = 38;
+const boundsOf = (s) => { const b = onScreen(s); return s.collapsed ? { ...b, height: HEAD } : b; };
+
+const CARD_URL = pathToFileURL(path.join(UI, 'card.html')).href;
+const lock = (w) => { w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', (e) => { if (!e.url.startsWith(CARD_URL + '?')) e.preventDefault(); }); }; // 卡片由 window.open 打开，首次加载也算一次跳转
+const webPreferences = { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false };
+
+// 所有卡片由一个隐藏的宿主窗口用 window.open 打开，共用一个渲染进程（各开各的时 7 张卡片要 486 MB，2026-12-17 实测）
+let host = null, hostReady = null; const opening = new Set(), names = new Map(); let seq = 0; // names：窗口名 → 卡片编号。窗口名每次都新起：沿用旧名时，旧窗口没销毁完就会被当成已有窗口，新卡片不出来
+function ensureHost() {
+  if (host && !host.isDestroyed()) return hostReady;
+  const h = new BrowserWindow({ show: false, width: 10, height: 10, skipTaskbar: true, webPreferences }); host = h;
+  h.webContents.on('will-navigate', (e) => e.preventDefault());
+  h.webContents.setWindowOpenHandler(({ frameName }) => (names.has(frameName) ? { action: 'allow', outlivesOpener: true, overrideBrowserWindowOptions: { ...boundsOf(specOf(names.get(frameName))), show: false, frame: false, transparent: true, backgroundColor: '#00000000', resizable: false, minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, hasShadow: false, title: 'Deskforgeon', webPreferences } } : { action: 'deny' }));
+  h.webContents.on('did-create-window', (w, { frameName }) => setupCard(names.get(frameName), w));
+  h.webContents.on('render-process-gone', () => { for (const w of [...cards.values()]) if (!w.isDestroyed()) w.destroy(); if (!h.isDestroyed()) h.destroy(); if (host === h) host = null; opening.clear(); if (!quitting) setTimeout(syncCards, 1500); });
+  hostReady = h.loadFile(path.join(UI, 'host.html')); return hostReady;
+}
+async function openCard(id) {
+  if (cards.has(id) || opening.has(id) || !specOf(id)) return;
+  opening.add(id); const name = `${id}#${++seq}`; names.set(name, id);
+  try {
+    await ensureHost(); if (!specOf(id)) return;
+    const u = new URL(pathToFileURL(path.join(UI, 'card.html')).href); u.search = new URLSearchParams({ id, kind: kindOfCard(id), lang: S().lang });
+    await host.webContents.executeJavaScript(`void window.open(${JSON.stringify(u.href)}, ${JSON.stringify(name)})`, true);
+  } finally { opening.delete(id); names.delete(name); }
+}
+function setupCard(id, w) {
+  cards.set(id, w); lock(w);
+  w.once('ready-to-show', () => { if (w.isDestroyed()) return; w.setBounds(boundsOf(specOf(id))); w.showInactive(); w.attached = win32.attachToDesktop(w); applyIcons(); });
+  for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => win32.sendToBottom(w)); // 点了会浮上来，立刻垫回去
+  w.on('moved', () => { const s = specOf(id); if (!s) return; const b = w.getBounds(); s.x = b.x; s.y = b.y; store.touch(); });
+  w.on('closed', () => { if (cards.get(id) === w) cards.delete(id); if (!quitting && wanted().includes(id)) setTimeout(() => { if (!quitting && wanted().includes(id)) openCard(id); }, 1500); }); // 资源管理器重启会带走挂在它名下的窗口
+}
+function closeCard(id) { const w = cards.get(id); cards.delete(id); if (w && !w.isDestroyed()) w.destroy(); }
+function syncCards() {
+  const want = wanted();
+  for (const id of [...cards.keys()]) if (!want.includes(id)) closeCard(id);
+  want.forEach(openCard); applyIcons();
+}
+const push = (msg) => { for (const w of [...cards.values(), panel]) if (w && !w.isDestroyed()) w.webContents.send('push', msg); };
+
+/** 每个项目取一次，文件改过再取。返回 { url, done }；取不到时 url 为 null，界面显示空白方块，不拿错的图标顶替 */
+function iconOf(it) {
+  let stamp = 0; if (!it.shell) try { stamp = fs.lstatSync(it.file).mtimeMs; } catch { /* 刚删掉，下次重读时消失 */ }
+  let c = iconCache.get(it.file); if (c && c.stamp === stamp) return c;
+  const px = Math.round(36 * Math.max(1, ...screen.getAllDisplays().map((d) => d.scaleFactor))); c = { stamp, url: null, done: false, late: false }; iconCache.set(it.file, c);
+  c.ready = shellImage(it.file, px, it.category === 'images').then((i) => { c.url = nativeImage.createFromBitmap(Buffer.from(i.bits), { width: i.w, height: i.h }).toDataURL(); }, (e) => { c.error = String(e.message); }).then(() => { c.done = true; if (c.late) { clearTimeout(lateT); lateT = setTimeout(() => push({ type: 'desktop' }), 200); } });
+  return c;
+}
+let lateT; const within = (ps, ms) => Promise.race([Promise.all(ps), new Promise((r) => setTimeout(r, ms))]);
+const shellNames = new Map(); const loadShellNames = () => within(SHELL_ITEMS.map((s) => shellName(`::${s.clsid}`).then((n) => shellNames.set(s.key, n), () => {})), 3000); // 取不到用自带的名字
+function readDesktop() {
+  const { items, problems } = listDesktop(desktopDirs()); items.unshift(...shellItems(win32.shellHidden, (s) => shellNames.get(s.key) || t(s.key))); for (const it of items) it.id = idOf(it.file);
+  const now = new Set(items.map((i) => i.file)); for (const k of iconCache.keys()) if (!now.has(k) || k.startsWith('::')) iconCache.delete(k); // 回收站的图标会随空、满变化
+  itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); applyIcons();
+}
+let deb; function watchDesktop() { for (const d of desktopDirs()) { try { fs.watch(d, () => { clearTimeout(deb); deb = setTimeout(readDesktop, 400); }).on('error', () => {}); } catch { /* 读不了的目录 readDesktop 会报 */ } } setInterval(readDesktop, 5 * 60000); } // 监听可能漏，5 分钟兜底重读
+
+const fetcher = (url, o) => net.fetch(url, o);
+async function updateWeather(only) {
+  if (!S().weather.show) return;
+  await Promise.all(S().weather.cities.filter((c) => !only || c.id === only).map(async (c) => { const r = await wxOnce(c.id, () => refresh(fetcher, c, c.data)); if (!S().weather.cities.includes(c)) return; c.data = r.data; c.error = r.error; store.touch(); push({ type: 'weather' }); }));
+}
+/** 查不出来就当作在运行（宁可不清） */
+const running = async () => (ASSUME_CLOSED ? new Set() : new Promise((res) => execFile('tasklist.exe', ['/FO', 'CSV', '/NH'], { windowsHide: true, maxBuffer: 1 << 24 }, (e, out) => res(new Set(e ? ['chrome.exe', 'msedge.exe'] : out.split(/\r?\n/).map((l) => (l.match(/^"([^"]+)"/) || [])[1]?.toLowerCase()).filter(Boolean))))));
+const ASSUME_CLOSED = SELFTEST && arg('--clean-root') && process.argv.includes('--assume-closed'); // 只在自检、且只对造出来的目录有效
+const cleanRoots = () => targets(arg('--clean-root') ? { localAppData: path.resolve(arg('--clean-root')) } : { localAppData: LOCAL, temp: app.getPath('temp') });
+// 收纳盒替换系统桌面图标。只在盒子真的显示出来、桌面读得到时才隐藏；盒子没了、关了就还回去，不留空桌面。
+let hiddenList = 0; const gate = { open: !SELFTEST, heal: !SELFTEST };
+function applyIcons() {
+  if (!gate.open || quitting || win32.userTurnedOff()) return;
+  const want = S().hideIcons && S().cardsVisible && !desktop.problems.length && S().boxes.some((b) => { const w = cards.get(b.id); return w && !w.isDestroyed() && w.isVisible(); });
+  const l = win32.iconList(); // 资源管理器重启后是新窗口，要重新隐藏；同一个窗口只隐藏一次，不和用户在 Windows 菜单里的操作对着干
+  if (want && l && l !== hiddenList) { if (win32.setIconsVisible(false)) { hiddenList = l; tellOnce(); } } else if (!want && hiddenList && win32.setIconsVisible(true)) hiddenList = 0;
+}
+function tellOnce() { if (S().toldHide || SELFTEST) return; S().toldHide = true; store.touch(); tray.displayBalloon({ iconType: 'info', title: 'Deskforgeon', content: t('toldHide') }); }
+// 隐私清理：自检时注册表挪到沙盒键、文件挪到造出来的目录；有 --clean-root 却没有沙盒键就拒绝，免得碰真记录
+const REG_ROOT = SELFTEST && SANDBOX_KEY.test(arg('--reg-root') || '') ? arg('--reg-root') : null;
+const privacyScope = () => (arg('--clean-root') ? (REG_ROOT ? { appData: path.join(path.resolve(arg('--clean-root')), 'Roaming'), localAppData: path.resolve(arg('--clean-root')), regRoot: REG_ROOT } : null) : { appData: process.env.APPDATA || app.getPath('appData'), localAppData: LOCAL, regRoot: '' });
+const CLEAR_HISTORY = "[void][Windows.ApplicationModel.DataTransfer.Clipboard,Windows.ApplicationModel.DataTransfer,ContentType=WindowsRuntime]; $c=[Windows.ApplicationModel.DataTransfer.Clipboard]; if ($c::IsHistoryEnabled()) { $c::ClearHistory() } else { $true }";
+const privacyCalls = [];
+const ACTIONS = SELFTEST ? { dns: async () => { privacyCalls.push('dns'); return { ok: true }; }, clipboard: async () => { privacyCalls.push('clipboard'); return { ok: true }; } } : {
+  dns: () => new Promise((res) => execFile('ipconfig.exe', ['/flushdns'], { windowsHide: true, timeout: 20000 }, (e) => res({ ok: !e, detail: e ? 'FAILED' : null }))),
+  clipboard: () => new Promise((res) => { clipboard.clear(); const empty = clipboard.availableFormats().length === 0; execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', CLEAR_HISTORY], { windowsHide: true, timeout: 20000 }, (e, out) => { const hist = !e && /True/.test(out); res({ ok: empty && hist, detail: !empty ? 'CLIPBOARD_NOT_EMPTY' : hist ? null : 'HISTORY' }); }); }),
+};
+let lastPriv = null;
+function setHideIcons(hide) { S().hideIcons = hide; store.touch(); applyIcons(); return !hide || !S().cardsVisible || win32.userTurnedOff() || hiddenList !== 0; }
+const openIt = (it) => (it.shell ? new Promise((r) => { const p = spawn('explorer.exe', [it.file], { detached: true, stdio: 'ignore' }); p.once('error', (e) => r(e.message)); p.once('spawn', () => { p.unref(); r(''); }); }) : shell.openPath(it.file));
+
+const str = (v, max) => { if (typeof v !== 'string' || v.length > max) throw new Error('BAD_ARG'); return v; };
+const int = (v, lo, hi) => { if (!Number.isFinite(v)) throw new Error('BAD_ARG'); return Math.round(Math.min(hi, Math.max(lo, v))); };
+const newId = (p) => p + crypto.randomUUID().slice(0, 8);
+const idList = (v) => { if (!Array.isArray(v) || v.length > 5000) throw new Error('BAD_ARG'); return v; };
+const boxById = (id) => { const b = S().boxes.find((x) => x.id === id); if (!b) throw new Error('BAD_ARG'); return b; };
+const boxTitle = (b) => b.title || t(b.category); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
+const boxOf = (it) => Object.keys(desktop.byBox).find((k) => desktop.byBox[k].includes(it)) ?? null;
+function createGroup(b, w, ids) { if (b.groups.length >= 40) return; const g = { id: newId('g'), title: null }; b.groups.push(g); if (ids) api.assign({ ids, box: b.id, group: g.id }); store.touch(); w?.focus(); push({ type: 'rename', box: b.id, group: g.id }); } // 建好就让用户起名
+// 界面只传编号，不传路径；路径在这里由编号查出来
+const api = {
+  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, category: b.category, collapsed: b.collapsed }, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url })) }; },
+  async openItem({ id }) { const it = itemsById.get(id); if (!it) return { error: 'GONE' }; const e = await openIt(it); return { error: e || null }; },
+  itemMenu({ id, ids }, w) {
+    const it = itemsById.get(id); if (!it) return; const b = S().boxes.find((x) => x.id === boxOf(it)); if (!b) return; ids = idList(ids ?? [id]);
+    const many = ids.length > 1; Menu.buildFromTemplate([...(many ? [{ label: t('selected', { n: ids.length }), enabled: false }, { type: 'separator' }] : [{ label: t('open'), click: () => openIt(it) }, ...(it.shell ? [] : [{ label: t('reveal'), click: () => shell.showItemInFolder(it.file) }]), { type: 'separator' }]),
+      { label: t('toGroup'), submenu: [...b.groups.map((g) => ({ label: groupTitle(g), click: () => api.assign({ ids, box: b.id, group: g.id }) })), ...(b.groups.length ? [{ type: 'separator' }] : []), { label: t('newGroup'), click: () => createGroup(b, w, ids) }, { label: t('ungroup'), click: () => api.assign({ ids, box: b.id, group: null }) }] },
+      { label: t('moveTo'), submenu: [...S().boxes.map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] }]).popup({ window: w });
+  },
+  assign({ ids, box, group }) { for (const it of idList(ids).map((i) => itemsById.get(i))) if (it) place(S(), it, boxOf(it), { box, group }); store.touch(); readDesktop(); },
+  pickGroup({ id, group }) { const b = boxById(id); b.active = b.groups.some((g) => g.id === group) ? group : null; store.touch(); },
+  addGroup({ id }, w) { // 删掉过的预置分组可以从这里加回来
+    const b = boxById(id), miss = missingPresets(b); if (!miss.length) { createGroup(b, w); return; }
+    Menu.buildFromTemplate([{ label: t('newGroup'), click: () => createGroup(b, w) }, { type: 'separator' }, ...miss.map((p) => ({ label: t('restoreGroup', { g: t(p) }), click: () => { b.groups.push({ id: p, title: null }); store.touch(); push({ type: 'desktop' }); } }))]).popup({ window: w });
+  },
+  renameGroup({ id, group, title }) { const g = boxById(id).groups.find((x) => x.id === group); if (!g) return; const v = str(title, 40).trim(); g.title = v && v !== (isPreset(g.id) ? t(g.id) : '') ? v : isPreset(g.id) ? null : g.title; store.touch(); },
+  groupMenu({ id, group }, w) { const g = boxById(id).groups.find((x) => x.id === group); if (!g) return; Menu.buildFromTemplate([{ label: t('rename'), click: () => push({ type: 'rename', box: id, group }) }, { label: t('delGroup'), click: () => api.deleteGroup({ id, group }, w) }]).popup({ window: w }); },
+  async deleteGroup({ id, group }, w) {
+    const b = boxById(id), g = b.groups.find((x) => x.id === group); if (!g) return; const n = Object.values(S().groupOf).filter((x) => x === group).length;
+    if (n) { const r = await dialog.showMessageBox(w, { type: 'question', message: t('delGroupQ', { g: groupTitle(g) }), detail: t('delGroupD', { n, b: boxTitle(b) }), buttons: [t('delGroup'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return; }
+    removeGroup(S(), id, group); store.touch(); push({ type: 'desktop' });
+  },
+  renameBox({ id, title }) { const b = S().boxes.find((x) => x.id === id); b.title = str(title, 40).trim() || null; store.touch(); },
+  collapse({ id }, w) { const b = S().boxes.find((x) => x.id === id); b.collapsed = !b.collapsed; w.setBounds(boundsOf(b)); store.touch(); return b.collapsed; },
+  resize({ id, w: nw, h: nh }, w) { const s = specOf(id); if (!s || s.collapsed) return; s.w = int(nw, 200, 1200); s.h = int(nh, 120, 1000); w.setBounds({ x: s.x, y: s.y, width: s.w, height: s.h }); store.touch(); },
+  note({ id }) { return S().notes.find((n) => n.id === id); },
+  saveNote({ id, text, color }) { const n = S().notes.find((x) => x.id === id); if (!n) throw new Error('GONE'); if (text !== undefined) n.text = str(text, 200000); if (color !== undefined) n.color = int(color, 0, 4); store.touch(); },
+  newNote(_a, w) { const b = w ? w.getBounds() : { x: 200, y: 100 }; const n = { id: 'n' + crypto.randomUUID().slice(0, 8), text: '', color: S().notes.length % 5, x: b.x + 28, y: b.y + 28, w: w ? b.width : CARD.w, h: w ? b.height : CARD.h }; S().notes.push(n); S().cardsVisible = true; store.touch(); syncCards(); return n.id; },
+  async deleteNote({ id }, w) {
+    const n = S().notes.find((x) => x.id === id); if (!n) return;
+    if (n.text.trim()) { const r = await dialog.showMessageBox(w, { type: 'warning', message: t('delNoteQ'), buttons: [t('del'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return; }
+    S().notes = S().notes.filter((x) => x.id !== id); store.touch(); syncCards();
+  },
+  weather() { const x = S().weather, c = x.cities.find((y) => y.id === x.active) || x.cities[0]; return { cities: x.cities.map((y) => ({ id: y.id, name: y.name, region: y.region, temp: y.data?.temp ?? null, stale: !!y.error })), active: c?.id ?? null, city: c ? { name: c.name, region: c.region } : null, data: c?.data || null, error: c?.error || null, attribution: PROVIDER.attribution }; },
+  pickCity({ id }) { S().weather.active = id; store.touch(); },
+  clock() { return { zones: S().clock.zones.map((z) => ({ id: z.id, tz: z.tz, name: zoneName(z, S().lang, t('local')) })) }; },
+  async retryWeather() { await updateWeather(); },
+  arrange() { arrangeCards(); },
+  openPanel({ tab }) { openPanel(tab); },
+  attribution() { shell.openExternal(PROVIDER.link); },
+  settings() { return { lang: S().lang, hideIcons: S().hideIcons, showWeather: S().weather.show, showClock: S().clock.show, autostart: app.isPackaged ? app.getLoginItemSettings().openAtLogin : null, problem: store.problem }; },
+  async searchCity({ name }) { try { const q = str(name, 80).trim(); return { list: tidyNames(await searchCity(fetcher, q, S().lang), q, S().lang) }; } catch (e) { return { error: String(e.message) }; } },
+  async addCity({ city }) {
+    const x = S().weather, lat = Number(city?.lat), lon = Number(city?.lon); if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error('BAD_ARG'); const same = x.cities.find((c) => c.lat === lat && c.lon === lon); if (same) { x.active = same.id; store.touch(); push({ type: 'weather' }); return { ok: true }; }
+    if (x.cities.length >= 10) return { ok: false, error: 'LIMIT' }; const c = { id: newId('c'), name: str(city.name, 100), region: str(city.region, 200), lat, lon, data: null, error: null }; x.cities.push(c); x.active = c.id; store.touch(); push({ type: 'weather' }); updateWeather(c.id); return { ok: true };
+  },
+  addZone({ zone }) {
+    const z = S().clock.zones; if (z.length >= 12) return { ok: false, error: 'LIMIT' }; const known = CITIES.find((c) => c.key === zone?.key); if (!known && zone?.tz !== null && !validTz(zone?.tz)) return { ok: false, error: 'BAD_TZ' };
+    const n = known ? { key: known.key, tz: known.tz } : zone.tz === null ? { tz: null } : { name: str(zone.name, 100), tz: zone.tz }; if (!z.some((y) => y.tz === n.tz && y.key === n.key && y.name === n.name)) z.push({ id: newId('z'), ...n }); store.touch(); push({ type: 'clock' }); return { ok: true };
+  },
+  /** 城市、时区两张表共用：删掉，或往上挪一位 */
+  editList({ list, id, act }) {
+    const own = list === 'cities' ? S().weather : list === 'zones' ? S().clock : null; if (!own) throw new Error('BAD_ARG'); const l = own[list], i = l.findIndex((x) => x.id === id); if (i < 0) return;
+    if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); store.touch(); push({ type: list === 'cities' ? 'weather' : 'clock' });
+  },
+  async set({ key, value }) {
+    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); }
+    else if (key === 'hideIcons') { const ok = setHideIcons(!!value); buildTray(); return { ok }; } else if (key === 'autostart' && app.isPackaged) { app.setLoginItemSettings({ openAtLogin: !!value }); return { ok: app.getLoginItemSettings().openAtLogin === !!value }; } else return { ok: false };
+    store.touch(); push({ type: 'settings' }); return { ok: true };
+  },
+  async scan() { if (busy) return { error: 'BUSY' }; busy = true; try { lastScan = await scan(await cleanRoots(), { running: await running() }); return { id: lastScan.id, targets: lastScan.targets.map((x) => ({ id: x.id, files: x.files.length, bytes: x.bytes, blocked: x.blocked, problems: x.problems.length })) }; } finally { busy = false; } },
+  async privacyScan() {
+    if (busy) return { error: 'BUSY' }; const scope = privacyScope(); if (!scope) return { error: 'NO_SANDBOX' }; busy = true;
+    try { lastPriv = await privacyScan(await privacyTargets({ ...scope, sql }), { reg, sql, running: await running() }); return { id: lastPriv.id, targets: lastPriv.targets.map(({ id, group, on, records, unit, bytes, blocked, problems, action }) => ({ id, group, on, records, unit, bytes, blocked, problems, action })) }; } finally { busy = false; }
+  },
+  async privacyClean({ scanId, ids }) {
+    if (busy || !lastPriv || lastPriv.id !== scanId || !Array.isArray(ids)) return { error: 'STALE_SCAN' }; busy = true; const s = lastPriv; lastPriv = null; // 一次扫描只能用一次
+    try { return await privacyClean(s, ids, { journalFile: path.join(dataDir, 'records', `privacy-${new Date().toISOString().slice(0, 10)}.jsonl`), reg, sql, actions: ACTIONS, running: await running() }); } finally { busy = false; }
+  },
+  async clean({ scanId, ids }) {
+    if (busy || !lastScan || lastScan.id !== scanId || !Array.isArray(ids)) return { error: 'STALE_SCAN' }; busy = true; const s = lastScan; lastScan = null; // 一次扫描只能用一次
+    try { return await clean(s, ids, { journalFile: path.join(dataDir, 'records', `clean-${new Date().toISOString().slice(0, 10)}.jsonl`), running: await running(), onProgress: (n, of) => push({ type: 'clean', n, of }) }); } finally { busy = false; }
+  },
+};
+ipcMain.on('locales', (e) => { e.returnValue = LOCALES; });
+ipcMain.handle('call', (e, name, a) => {
+  if (!e.senderFrame?.url.startsWith(pathToFileURL(UI).href) || !Object.hasOwn(api, name)) throw new Error('NOT_ALLOWED');
+  return api[name](a || {}, BrowserWindow.fromWebContents(e.sender));
+});
+
+function openPanel(tab = 'cleanup') {
+  if (panel && !panel.isDestroyed()) { panel.show(); panel.focus(); panel.webContents.send('push', { type: 'tab', tab }); return panel; }
+  panel = new BrowserWindow({ width: 560, height: 640, minWidth: 440, minHeight: 480, title: 'Deskforgeon', autoHideMenuBar: true, backgroundColor: '#f4f5f2', show: false, webPreferences }); lock(panel);
+  panel.removeMenu(); panel.loadFile(path.join(UI, 'panel.html'), { query: { tab, lang: S().lang } }); panel.once('ready-to-show', () => panel.show()); return panel;
+}
+function trayIcon() { // 三个方块：收纳盒
+  const n = 32, b = Buffer.alloc(n * n * 4); const fill = (x0, y0, x1, y1, [r, g, bl]) => { for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) b.set([bl, g, r, 255], (y * n + x) * 4); };
+  fill(3, 3, 15, 15, [47, 125, 107]); fill(17, 3, 29, 15, [232, 163, 61]); fill(3, 17, 29, 29, [47, 125, 107]); return nativeImage.createFromBitmap(b, { width: n, height: n, scaleFactor: 2 });
+}
+function buildTray() {
+  if (!tray) { tray = new Tray(trayIcon()); tray.setToolTip('Deskforgeon'); tray.on('double-click', () => openPanel('cleanup')); }
+  tray.setContextMenu(Menu.buildFromTemplate([{ label: t('newNote'), click: () => api.newNote({}, null) }, { label: t('cleanup'), click: () => openPanel('cleanup') }, { label: t('privacy'), click: () => openPanel('privacy') }, { label: t('settings'), click: () => openPanel('settings') }, { type: 'separator' },
+    { label: t('arrange'), click: arrangeCards }, { label: t('showCards'), type: 'checkbox', checked: S().cardsVisible, click: (m) => { S().cardsVisible = m.checked; store.touch(); syncCards(); } },
+    { label: t('hideIcons'), type: 'checkbox', checked: S().hideIcons, click: (m) => { setHideIcons(m.checked); buildTray(); } }, { type: 'separator' }, { label: t('quit'), click: () => app.quit() }]));
+}
+const restoreIcons = () => { try { if (gate.open && (hiddenList || store?.data.hideIcons) && !win32.userTurnedOff()) win32.setIconsVisible(true); } catch { /* 退出途中，尽力 */ } };
+app.on('before-quit', () => { quitting = true; store?.flush(); restoreIcons(); });
+app.on('window-all-closed', () => {}); // 常驻托盘
+app.on('second-instance', () => openPanel('cleanup'));
+process.on('uncaughtException', (e) => { try { fs.mkdirSync(dataDir, { recursive: true }); fs.appendFileSync(path.join(dataDir, 'errors.log'), `${new Date().toISOString()} ${e?.stack || e}\n`); } catch { /* 写不了日志也要先把图标还回去 */ } restoreIcons(); if (SELFTEST) app.exit(2); else dialog.showErrorBox('Deskforgeon', String(e?.message || e)); });
+
+app.whenReady().then(async () => {
+  store = new Store(path.join(dataDir, 'state.json'), defaults());
+  if (migrate(S(), area())) store.touch();
+  await loadShellNames(); readDesktop(); buildTray(); syncCards(); watchDesktop();
+  setInterval(() => (gate.heal && !quitting ? syncCards() : applyIcons()), 3000); // 缺了的卡片补开，图标状态跟上
+  screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
+  updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
+  if (store.problem) openPanel('settings');
+  if (SELFTEST) (await import('./selftest.mjs')).run({ gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+});

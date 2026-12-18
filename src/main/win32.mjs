@@ -1,0 +1,41 @@
+// 只在 Windows 上用的几个系统调用：把卡片挂在桌面上、垫到最底层、开关系统桌面图标。
+import koffi from 'koffi';
+const u = koffi.load('user32.dll');
+const FindWindowW = u.func('intptr_t __stdcall FindWindowW(str16 cls, str16 title)');
+const FindWindowExW = u.func('intptr_t __stdcall FindWindowExW(intptr_t parent, intptr_t after, str16 cls, str16 title)');
+const SetWindowLongPtrW = u.func('intptr_t __stdcall SetWindowLongPtrW(intptr_t h, int idx, intptr_t v)');
+const SetWindowPos = u.func('bool __stdcall SetWindowPos(intptr_t h, intptr_t after, int x, int y, int cx, int cy, uint flags)');
+const GetWindow = u.func('intptr_t __stdcall GetWindow(intptr_t h, uint cmd)');
+const ShowWindow = u.func('bool __stdcall ShowWindow(intptr_t h, int cmd)');
+const IsWindowVisible = u.func('bool __stdcall IsWindowVisible(intptr_t h)');
+const GetClassNameW = u.func('int __stdcall GetClassNameW(intptr_t h, _Out_ uint16_t *buf, int n)');
+const num = (v) => Number(v);
+export const hwndOf = (win) => Number(win.getNativeWindowHandle().readBigInt64LE(0));
+export const progman = () => num(FindWindowW('Progman', null));
+
+export function attachToDesktop(win) { const p = progman(); if (!p) return false; SetWindowLongPtrW(hwndOf(win), -8 /* GWLP_HWNDPARENT：设所有者 */, p); sendToBottom(win); return num(GetWindow(hwndOf(win), 4 /* GW_OWNER */)) === p; }
+export function sendToBottom(win) { SetWindowPos(hwndOf(win), 1 /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200); } // 不改大小、位置，不激活，不动所有者
+const cls = (h) => { const b = new Uint16Array(128); const n = GetClassNameW(h, b, 128); return String.fromCharCode(...b.subarray(0, n)); };
+/** 在这张卡片下面的、可见的、不是桌面本身的窗口（应当只有我们自己的卡片） */
+export function visibleBelow(win, own) {
+  const out = []; let h = num(GetWindow(hwndOf(win), 2 /* GW_HWNDNEXT */));
+  for (let i = 0; h && i < 5000; i++, h = num(GetWindow(h, 2))) if (IsWindowVisible(h) && !own.includes(h)) { const c = cls(h); if (!['Progman', 'WorkerW'].includes(c)) out.push(c); }
+  return out;
+}
+
+const RegGetValueW = koffi.load('advapi32.dll').func('int __stdcall RegGetValueW(intptr_t key, str16 sub, str16 name, uint flags, void *type, _Out_ uint *data, _Inout_ uint *size)');
+/** 当前用户注册表里的 DWORD；没有就是 null */
+export function userDword(sub, name) { const d = [0]; return RegGetValueW(-2147483647 /* HKEY_CURRENT_USER */, sub, name, 0x10, null, d, [4]) === 0 ? d[0] : null; }
+const EXPLORER = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer';
+export const shellHidden = (clsid) => userDword(`${EXPLORER}\\HideDesktopIcons\\NewStartPanel`, clsid);
+/** 用户自己在 Windows 里关掉了桌面图标：那就不归我们管 */
+export const userTurnedOff = () => userDword(`${EXPLORER}\\Advanced`, 'HideIcons') === 1;
+
+export function iconList() {
+  let host = progman(); let view = num(FindWindowExW(host, 0, 'SHELLDLL_DefView', null));
+  for (let w = 0, i = 0; !view && i < 200; i++) { w = num(FindWindowExW(0, w, 'WorkerW', null)); if (!w) break; view = num(FindWindowExW(w, 0, 'SHELLDLL_DefView', null)); }
+  return view ? num(FindWindowExW(view, 0, 'SysListView32', null)) : 0;
+}
+export function iconsVisible() { const l = iconList(); return l ? IsWindowVisible(l) : null; }
+/** 返回实际状态是不是要的那样 */
+export function setIconsVisible(on) { const l = iconList(); if (!l) return false; ShowWindow(l, on ? 5 : 0); return IsWindowVisible(l) === on; }
