@@ -25,4 +25,8 @@
 !macroend
 !macro customUnInstall
   !insertmacro dfgRestoreIcons
+  ; 在线更新下载的安装包（程序缓存，不是用户数据）。升级时（--updated）不删：正在运行的安装程序就在里面
+  ${ifNot} ${isUpdated}
+    RMDir /r "$LOCALAPPDATA\deskforgeon-updater"
+  ${endIf}
 !macroend

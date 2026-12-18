@@ -1,8 +1,10 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 6;
+export const VERSION = 7;
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
+/** 更新：缺省自动（用户 2026-12-18）；bucket 是分批推送抽的号，只存在本机，不发给任何人 */
+export const UPDATE = () => ({ mode: 'auto', bucket: Math.floor(Math.random() * 100), last: null });
 export function migrate(s, area) {
   const from = s.version;
   if (s.version < 2) { s.version = 2; s.hideIcons = true; } // 0.1.0 缺省不隐藏；用户 2026-12-17：收纳盒应当替换原来的桌面
@@ -15,5 +17,6 @@ export function migrate(s, area) {
   if (s.version < 6) { // 0.4.0：系统信息卡片（用户 2026-12-18）。放在全新排列时它该在的位置；用户挪过卡片的话可能压在别的上面，能拖开
     const c = { ...SYSINFO() }; const copy = { ...s, boxes: s.boxes.map((b) => ({ ...b })), weather: s.weather && { ...s.weather }, clock: s.clock && { ...s.clock }, notes: s.notes.map((n) => ({ ...n })), sysinfo: c }; arrange(copy, area || { x: 0, y: 0, width: 1920, height: 1040 }); s.sysinfo = c; s.version = 6;
   }
+  if (s.version < 7) { s.update ??= UPDATE(); s.version = 7; } // 0.5.0：在线更新
   return s.version !== from;
 }

@@ -7,7 +7,7 @@ import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
@@ -57,10 +57,12 @@ export async function run({ sys, hooks, gate, applyIcons, app, api, cards, store
     r.dragged = await until(async () => store.data.clock.zones[0].key === 'tokyo' && (await js(w, 'document.querySelector(".place span:not(.hd)").innerText')).includes('东京'), 4000); r.dragOrder = store.data.clock.zones.map((z) => z.key ?? z.tz); await shot(w, 'clock-sorted');
     await click('.done'); r.back = await until(async () => (await js(w, 'document.querySelectorAll(".zone").length')) === 4 && (await js(w, 'document.querySelector(".zone").innerText')).includes('东京'), 4000);     // 正常视图：最后一行（纽约）往最上拖。不按住直接拖不改顺序；按住 0.6 秒再拖才改
     const drag = async (holdMs) => { const z = await js(w, '[...document.querySelectorAll(".zone")].map((n) => { const b = n.getBoundingClientRect(); return [Math.round(b.left + 40), Math.round(b.top + b.height / 2)]; })'); const [a0, b0] = z[z.length - 1], b1 = z[0][1] - 6;
-      wc.sendInputEvent({ type: 'mouseDown', x: a0, y: b0, button: 'left', clickCount: 1 }); await sleep(holdMs); for (let k = 1; k <= 6; k++) { await sleep(40); wc.sendInputEvent({ type: 'mouseMove', x: a0, y: Math.round(b0 + ((b1 - b0) * k) / 6), button: 'left', modifiers: ['leftButtonDown'] }); } await sleep(60); wc.sendInputEvent({ type: 'mouseUp', x: a0, y: b1, button: 'left', clickCount: 1 }); };
+      wc.sendInputEvent({ type: 'mouseDown', x: a0, y: b0, button: 'left', clickCount: 1 }); if (holdMs) { await sleep(holdMs); r.lifted = await until(() => js(w, '!!document.querySelector(".zone.moving")'), 3000); } /* 等行真的浮起来再动：页面忙时计时器会晚到，先到的移动就算「没按够」 */ for (let k = 1; k <= 6; k++) { await sleep(40); wc.sendInputEvent({ type: 'mouseMove', x: a0, y: Math.round(b0 + ((b1 - b0) * k) / 6), button: 'left', modifiers: ['leftButtonDown'] }); } await sleep(60); wc.sendInputEvent({ type: 'mouseUp', x: a0, y: b1, button: 'left', clickCount: 1 }); };
     const firstKey = () => store.data.clock.zones[0].key ?? store.data.clock.zones[0].tz; const lastKey = store.data.clock.zones.at(-1).key;
     await drag(0); await sleep(800); r.quickNoSort = firstKey() === 'tokyo' && (await js(w, 'document.querySelector(".zone").innerText')).includes('东京');
-    await drag(600); r.holdSorted = await until(async () => firstKey() === lastKey && (await js(w, 'document.querySelector(".zone").innerText')).includes('纽约'), 4000); r.holdOrder = store.data.clock.zones.map((z) => z.key ?? z.tz); await shot(w, 'clock-hold-sorted');
+    await js(w, 'window.__ev = []; for (const k of ["pointerdown", "pointermove", "pointerup", "pointercancel", "lostpointercapture", "click"]) addEventListener(k, (e) => { if (__ev.length < 60) __ev.push(k.replace("pointer", "p:") + "@" + Math.round(e.clientY) + ":" + (e.target.className || e.target.tagName) + ":" + (document.querySelector(".held") ? "H" : "") + (document.querySelector(".sorting") ? "S" : "")); }, true); true');
+    await drag(600); await sleep(300); const ev = await js(w, '__ev.join(" ")'), view = await js(w, 'document.querySelector(".card").className');
+    r.holdSorted = await until(async () => firstKey() === lastKey && (await js(w, 'document.querySelector(".zone").innerText')).includes('纽约'), 4000); r.holdOrder = store.data.clock.zones.map((z) => z.key ?? z.tz); if (!r.holdSorted) Object.assign(r, { debugEvents: ev, debugView: view }); // 失败时留下指针事件，好查原因 await shot(w, 'clock-hold-sorted');
     api.editList({ list: 'zones', id: store.data.clock.zones.find((z) => z.key === 'tokyo').id, act: 'remove' }); const ny = store.data.clock.zones.find((z) => z.key === 'newyork'); api.editList({ list: 'zones', id: ny.id, act: 'move', to: store.data.clock.zones.length - 1 });
     const x = cards.get('weather'); await js(x, '[...document.querySelectorAll(".head button")].pop().click()'); r.wx = await until(() => js(x, '!!document.querySelector(".find input")'), 4000); await shot(x, 'weather-settings'); await js(x, 'document.querySelector(".hide").click()'); r.hidden = await until(() => !cards.has('weather'), 4000);
     const p = openPanel('settings'); await until(() => p.isVisible()); await sleep(700); r.noCity = await js(p, '!document.querySelector("input:not([type=checkbox])")'); r.offInPanel = await until(async () => (await js(p, 'document.querySelectorAll("input[type=checkbox]:not(:checked)").length')) >= 1, 3000); await api.set({ key: 'showWeather', value: true }); r.shown = await until(() => cards.get('weather')?.isVisible(), 6000); return { pass: Object.values(r).every(Boolean), ...r };
@@ -84,7 +86,7 @@ export async function run({ sys, hooks, gate, applyIcons, app, api, cards, store
   openPanel('settings'); await sleep(700); await shot(BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().includes('panel.html')), 'panel-settings');
   await check('W17', '界面语言来自语言文件：卡片、面板都换得过去、换得回来；内置城市名跟着语言', async () => {
     const r = {}, was = store.data.lang; const txt = (w) => js(w, 'document.body.innerText'); const p = openPanel('settings'); await until(() => p.isVisible());
-    r.options = (await js(p, '[...document.querySelectorAll("select option")].map((o) => o.value).sort().join()')) === 'en,zh-CN';
+    r.options = (await js(p, '[...document.querySelector("select[aria-label]:not(#update select)").options].map((o) => o.value).sort().join()')) === 'en,zh-CN'; // 只看语言下拉框（设置页还有更新档位的下拉框）
     for (const [lang, wx, panel, city] of [['en', 'Humidity', 'Language', 'London'], ['zh-CN', '湿度', '语言', '伦敦']]) {
       await api.set({ key: 'lang', value: lang }); const ok = await until(async () => (await txt(cards.get('weather'))).includes(wx) && (await txt(p)).includes(panel), 5000);
       r[lang] = ok && store.data.lang === lang; r[lang + 'City'] = (await js(cards.get('clock'), `(async () => (await import('./i18n.mjs')).cityName('london', ${JSON.stringify(lang)}))()`)) === city;
@@ -141,6 +143,35 @@ export async function run({ sys, hooks, gate, applyIcons, app, api, cards, store
     await api.set({ key: 'showSysinfo', value: true }); await until(async () => w() && (await nOf()) >= 2, 10000); await sleep(3000); cpu(); u0 = process.cpuUsage(); await sleep(15000); const on = cpu(), memOn = ws(), mainOn = process.cpuUsage(u0); const ms = (u) => Math.round((u.user + u.system) / 1000);
     r.cost = { cpuOff: +off.toFixed(2), cpuOn: +on.toFixed(2), cpuDelta: +(on - off).toFixed(2), memOffMB: memOff, memOnMB: memOn, memDeltaMB: memOn - memOff, mainCpuMsOff: ms(mainOff), mainCpuMsOn: ms(mainOn), mainCpuPctOn: +(ms(mainOn) / 150).toFixed(2) }; // 主进程（含采样线程）15 秒里用的处理器毫秒；÷150 = 一个核的百分比 r.cheap = on - off < 2 && (ms(mainOn) - ms(mainOff)) / 150 < 2 && memOn - memOff < 80;
     return { pass: Object.entries(r).every(([k, x]) => ['view', 'cost'].includes(k) || x), ...r };
+  });
+  await check('W20', '在线更新（本地服务器、测试钥匙、沙盒缓存目录，不连 GitHub、不真的安装）：第一个来源连不上换第二个；验签、下载、核对后显示可安装；点「现在重启并更新」用静默升级参数起安装程序；签名不对的不下载；文件被改的不留；「先问我」只提示；断网报失败', async () => {
+    const r = {}, http = await import('node:http'), crypto = await import('node:crypto'), U = await import('../core/update.mjs'); const k = crypto.generateKeyPairSync('ed25519'), other = crypto.generateKeyPairSync('ed25519');
+    const bin = crypto.randomBytes(300 * 1024), tampered = Buffer.from(bin); tampered[100] ^= 1; const V = '99.0.0', F = `Deskforgeon-Setup-${V}.exe`;
+    const man = { app: 'deskforgeon', version: V, file: F, size: bin.length, sha512: crypto.createHash('sha512').update(bin).digest('base64'), staging: 100, notes: { en: 'Test notes', 'zh-CN': '测试说明' } };
+    const files = { '/good/deskforgeon-update.json': U.signManifest(man, k.privateKey, 'kt'), [`/good/${V}/${F}`]: bin, '/evil/deskforgeon-update.json': U.signManifest(man, other.privateKey, 'kt'), [`/evil/${V}/${F}`]: bin, '/tamper/deskforgeon-update.json': U.signManifest(man, k.privateKey, 'kt'), [`/tamper/${V}/${F}`]: tampered };
+    const hits = []; const srv = http.createServer((q, s) => { hits.push(q.url); const b = files[q.url]; if (!b) { s.writeHead(404); s.end(); return; } s.writeHead(200, { 'content-length': Buffer.byteLength(b) }); s.end(b); });
+    await new Promise((ok) => srv.listen(0, '127.0.0.1', ok)); const base = `http://127.0.0.1:${srv.address().port}`; const src = (n) => ({ name: n, manifest: `${base}/${n}/deskforgeon-update.json`, file: (v, f) => `${base}/${n}/${v}/${f}` });
+    const spawned = [], quits = []; const cache = (n) => path.join(out, 'update-cache', n); const files0 = (d) => { try { return fs.readdirSync(d); } catch { return []; } };
+    const use = (n, sources) => upd.use({ sources: () => sources, keys: () => ({ kt: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }), cacheDir: () => cache(n), spawnInstaller: (f, a) => { spawned.push([path.basename(f), a]); return {}; }, quit: () => quits.push(1) });
+    const was = store.data.update.mode;
+    try {
+      const p = openPanel('settings'); await until(() => p.isVisible()); const sec = () => js(p, 'document.getElementById("update")?.innerText || ""'); await until(async () => (await sec()).length > 0, 5000);
+      // 1. 自动档：第一个来源 404，第二个好的 → 下好、核对过、面板上能装
+      store.data.update.mode = 'auto'; use('a', [src('dead'), src('good')]); const v1 = await upd.check({ manual: true });
+      r.ready = v1.status === 'ready' && v1.version === V && files0(cache('a')).join() === F && fs.readFileSync(path.join(cache('a'), F)).equals(bin); r.fellBack = hits.includes('/dead/deskforgeon-update.json') && hits.includes(`/good/${V}/${F}`);
+      r.panelReady = await until(async () => (await sec()).includes('99.0.0') && (await js(p, '[...document.querySelectorAll("#update button")].some((b) => /重启|Restart/.test(b.innerText))')), 4000); r.notesShown = (await sec()).includes('测试说明'); await js(p, 'document.getElementById("update").scrollIntoView()'); await sleep(200); await shot(p, 'update-ready');
+      await js(p, '[...document.querySelectorAll("#update button")].find((b) => /重启|Restart/.test(b.innerText)).click()'); r.installArgs = await until(() => spawned.length === 1, 3000) && JSON.stringify(spawned[0]) === JSON.stringify([F, U.INSTALL_ARGS]) && quits.length === 1;
+      // 2. 签名不对：报错，不下载安装包
+      hits.length = 0; use('b', [src('evil')]); const v2 = await upd.check({ manual: true }); r.badSig = v2.status === 'error' && /BAD_SIGNATURE/.test(v2.error) && !hits.some((h) => h.endsWith('.exe')) && !files0(cache('b')).length;
+      r.panelError = await until(async () => /BAD_SIGNATURE/.test(await js(p, 'document.querySelector("#update [role=alert]")?.innerText || ""')), 4000); await js(p, 'document.getElementById("update").scrollIntoView()'); await sleep(200); await shot(p, 'update-error');
+      // 3. 文件被改：哈希对不上，半截文件删掉
+      use('c', [src('tamper')]); const v3 = await upd.check({ manual: true }); r.tampered = v3.status === 'error' && /HASH_MISMATCH/.test(v3.error) && !files0(cache('c')).length;
+      // 4. 先问我：只提示，不下载
+      hits.length = 0; store.data.update.mode = 'notify'; use('d', [src('good')]); const v4 = await upd.check(); r.askFirst = v4.status === 'available' && !hits.some((h) => h.endsWith('.exe')) && await until(async () => /下载并安装|Download and install/.test(await sec()), 3000);
+      // 5. 断网：失败要说出来，记在设置里
+      await new Promise((ok) => srv.close(ok)); use('e', [src('good')]); const v5 = await upd.check({ manual: true }); r.offline = v5.status === 'error' && store.data.update.last?.ok === false && await until(async () => /失败|failed/.test(await sec()), 3000);
+    } finally { store.data.update.mode = was; srv.close(); }
+    return { pass: Object.values(r).every(Boolean), ...r };
   });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {

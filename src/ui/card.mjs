@@ -69,7 +69,7 @@ let clockT;
 async function clock() {
   const my = ++turn; const d = await call('clock'); if (my !== turn) return; clearTimeout(clockT); if (setting) return settingsView('clock', 'zones', d.zones); const loc = intlTag(lang); let last = '';
   const body = el('div', { class: 'body' }); const tick = () => {
-    const now = Date.now(); const key = new Date(now).toString().slice(0, 21); if (key !== last && !body.classList.contains('sorting')) { last = key; /* 拖动排序时不重画，否则手里的行没了 */
+    const now = Date.now(); const key = new Date(now).toString().slice(0, 21); if (key !== last && !body.classList.contains('sorting') && !body.classList.contains('held')) { last = key; /* 拖动排序时不重画，否则手里的行没了 */
       body.replaceChildren(...(d.zones.length ? d.zones.map((z) => { const c = clockAt(z.tz, now); const day = new Intl.DateTimeFormat(loc, { timeZone: z.tz || undefined, month: 'short', day: 'numeric', weekday: 'short' }).format(now);
         return sortIn('zones', el('div', { class: `zone${c.hour < 7 || c.hour >= 19 ? ' night' : ''}`, title: d.zones.length > 1 ? t('holdSort') : null }, el('div', {}, z.name, el('small', {}, [c.day ? t(c.day < 0 ? 'yesterday' : 'tomorrow') : null, day, c.diff ? t('hours', { d: diffText(c.diff) }) : null].filter(Boolean).join(' · '))), el('b', {}, c.time)), z, 'y'); }) : [el('div', { class: 'msg' }, t('noZone'))])); }
     clearTimeout(clockT); clockT = setTimeout(tick, Math.min(60020 - (now % 60000), 10000)); }; // 最多 10 秒看一次：睡眠唤醒、改系统时间后也能跟上
@@ -87,5 +87,5 @@ async function sys() {
 }
 const draw = { box, note, weather, clock, sysinfo: sys }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
-window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
+window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting, .held') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
 draw();

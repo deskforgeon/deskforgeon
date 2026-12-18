@@ -21,7 +21,7 @@ export function places({ t, lang, list, rows, redraw }) {
  * hold：先按住不动这么多毫秒才进入拖动（正常视图用：那里点一下另有用处，用户 2026-12-18 要「按住一会」就能拖）；
  * 拖过之后吞掉松手带出的那次点击。axis：'y' 上下排的行，'x' 横排（可换行）的标签。
  * 指针捕获和监听挂在父元素上，不挂在行上：行在 DOM 里一挪，挂在它身上的捕获就丢了，松手收不到。
- * 拖动中父元素带 .sorting，卡片据此暂不重画；结束时发 window 的 'sortend' 事件 */
+ * 按住和拖动中父元素带 .held / .sorting，卡片据此暂不重画；结束时发 window 的 'sortend' 事件 */
 export function sortable(row, id, save, { hold = 0, axis = 'y' } = {}) {
   row.dataset.id = id;
   const before = (m, n) => { const b = n.getBoundingClientRect(); return axis === 'y' ? m.clientY < b.top + b.height / 2 : m.clientY < b.top || (m.clientY <= b.bottom && m.clientX < b.left + b.width / 2); };
@@ -29,14 +29,14 @@ export function sortable(row, id, save, { hold = 0, axis = 'y' } = {}) {
     if (e.button !== 0 || (!hold && e.target.closest('button'))) return; const box = row.parentElement, x0 = e.clientX, y0 = e.clientY, from = [...box.children].indexOf(row); let on = false, off = false, timer = 0;
     try { box.setPointerCapture(e.pointerId); } catch { /* 合成的事件没有真指针 */ }
     const start = () => { on = true; row.classList.add('moving'); box.classList.add('sorting'); };
-    if (hold) timer = setTimeout(start, hold);
+    if (hold) { timer = setTimeout(start, hold); box.classList.add('held'); } // 按住等待期间也不许重画（时钟整分钟会重画，按着的行会被换掉）
     const move = (m) => {
       if (off) return; const far = Math.hypot(m.clientX - x0, m.clientY - y0) >= 4;
       if (!on) { if (!far) return; if (hold) { off = true; clearTimeout(timer); return; } start(); } // 没按够就动了：当普通的点按或拖窗，不排序
       const next = [...box.children].find((n) => n !== row && before(m, n));
       if (next) { if (row.nextElementSibling !== next) box.insertBefore(row, next); } else if (box.lastElementChild !== row) box.append(row);
     };
-    const end = (u) => { clearTimeout(timer); box.removeEventListener('pointermove', move); box.removeEventListener('pointerup', end); box.removeEventListener('pointercancel', end); row.classList.remove('moving'); box.classList.remove('sorting'); if (!on) return;
+    const end = (u) => { clearTimeout(timer); box.removeEventListener('pointermove', move); box.removeEventListener('pointerup', end); box.removeEventListener('pointercancel', end); row.classList.remove('moving'); box.classList.remove('sorting', 'held'); if (!on) { if (hold) dispatchEvent(new Event('sortend')); return; }
       const eat = (c) => { c.stopPropagation(); c.preventDefault(); }; addEventListener('click', eat, true); setTimeout(() => { removeEventListener('click', eat, true); dispatchEvent(new Event('sortend')); }, 0); // 只吞松手这一下的点击
       const to = [...box.children].indexOf(row); if (u.type === 'pointercancel' || to === from) { const rest = [...box.children].filter((n) => n !== row); box.insertBefore(row, rest[from] || null); return; } save(to); };
     box.addEventListener('pointermove', move); box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);

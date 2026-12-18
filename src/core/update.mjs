@@ -1,0 +1,72 @@
+// 在线更新的核心：更新清单要有我们自己的签名（Ed25519，公钥写在程序里），验过才信；安装包按清单里的大小和 SHA-512 核对，对不上就扔掉。
+// 先验清单再下载，所以假的清单连下载都不会开始。GitHub 和镜像都只是「放文件的地方」，信不信只看签名。
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fs } from './fsx.mjs';
+
+export const APP = 'deskforgeon';
+const FILE = /^Deskforgeon-Setup-\d+\.\d+\.\d+\.exe$/; const SEMVER = /^\d+\.\d+\.\d+$/;
+/** a 比 b 新？只认 x.y.z */
+export function newer(a, b) { const p = (v) => v.split('.').map(Number); const [x, y] = [p(a), p(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; }
+
+/** 签名：{ v: 1, key: 公钥编号, payload: 清单 JSON 的 base64, sig: 对 payload 解码后字节的 Ed25519 签名 base64 } */
+export function signManifest(m, privateKey, key) {
+  const bytes = Buffer.from(JSON.stringify(m), 'utf8');
+  return JSON.stringify({ v: 1, key, payload: bytes.toString('base64'), sig: crypto.sign(null, bytes, privateKey).toString('base64') }, null, 2) + '\n';
+}
+/** 验清单。keys：{ 编号: SPKI DER 的 base64 }。不对就抛，错误码说明哪一步 */
+export function verifyManifest(text, keys) {
+  let env; try { env = JSON.parse(text); } catch { throw new Error('BAD_JSON'); }
+  if (env?.v !== 1 || typeof env.payload !== 'string' || typeof env.sig !== 'string') throw new Error('BAD_FORMAT');
+  const k = keys[env.key]; if (!k) throw new Error('UNKNOWN_KEY');
+  const bytes = Buffer.from(env.payload, 'base64'); const pub = crypto.createPublicKey({ key: Buffer.from(k, 'base64'), format: 'der', type: 'spki' });
+  let ok = false; try { ok = crypto.verify(null, bytes, pub, Buffer.from(env.sig, 'base64')); } catch { ok = false; } if (!ok) throw new Error('BAD_SIGNATURE');
+  let m; try { m = JSON.parse(bytes.toString('utf8')); } catch { throw new Error('BAD_PAYLOAD'); }
+  if (m.app !== APP || !SEMVER.test(m.version || '') || !FILE.test(m.file || '') || !Number.isSafeInteger(m.size) || m.size <= 0 || m.size > 2 ** 31 || !/^[A-Za-z0-9+/]{86}==$/.test(m.sha512 || '')) throw new Error('BAD_FIELDS');
+  if (m.file !== `Deskforgeon-Setup-${m.version}.exe`) throw new Error('BAD_FIELDS');
+  return { version: m.version, file: m.file, size: m.size, sha512: m.sha512, released: typeof m.released === 'string' ? m.released : null, staging: Number.isInteger(m.staging) ? Math.min(100, Math.max(0, m.staging)) : 100, notes: m.notes && typeof m.notes === 'object' ? m.notes : {} };
+}
+/** 分批推送：本机抽到的号（0–99，只存在本机）小于 staging 才算轮到 */
+export const inRollout = (bucket, staging) => bucket < staging;
+
+/** 到每个来源取清单、验签；取版本最高的。sources：[{ name, manifest, file(版本, 文件名) }]；fetchText(url) → 文本。
+ * 返回 { manifest, from: [能下这个版本的来源，按顺序], errors: { 来源: 原因 } }；一个都验不过就抛，带上每个来源的原因 */
+export async function checkSources(sources, { fetchText, keys }) {
+  const errors = {}; const got = [];
+  await Promise.all(sources.map(async (s, i) => { try { got.push({ i, s, m: verifyManifest(await fetchText(s.manifest), keys) }); } catch (e) { errors[s.name] = String(e.message || e).slice(0, 200); } }));
+  if (!got.length) throw Object.assign(new Error('NO_SOURCE'), { errors });
+  const best = got.reduce((a, b) => (newer(b.m.version, a.m.version) ? b : a)); const same = got.filter((g) => g.m.version === best.m.version && g.m.sha512 === best.m.sha512).sort((a, b) => a.i - b.i);
+  return { manifest: best.m, from: same.map((g) => g.s), errors };
+}
+
+/** 下载到 dir/文件名：先写 .part，边写边算哈希；超过清单里的大小就停；大小、哈希都对才改名。来源一个不行换下一个。
+ * openStream(url) → { body: AsyncIterable<Uint8Array> }（不是 2xx 要抛）；onProgress(已下, 总数) */
+export async function download(m, from, { dir, openStream, onProgress = () => {} }) {
+  await fs.promises.mkdir(dir, { recursive: true }); const dest = path.join(dir, m.file), part = `${dest}.part`; const errors = {};
+  if (await verifyFile(dest, m)) return dest; // 上次已经下好
+  for (const s of from) {
+    let f; try {
+      f = await fs.promises.open(part, 'w'); const h = crypto.createHash('sha512'); let n = 0; const r = await openStream(s.file(m.version, m.file));
+      for await (const chunk of r.body) { n += chunk.length; if (n > m.size) throw new Error('TOO_BIG'); h.update(chunk); await f.write(chunk); onProgress(n, m.size); }
+      await f.close(); f = null; if (n !== m.size) throw new Error('SIZE_MISMATCH'); if (h.digest('base64') !== m.sha512) throw new Error('HASH_MISMATCH');
+      await fs.promises.rename(part, dest); return dest;
+    } catch (e) { errors[s.name] = String(e.message || e).slice(0, 200); try { await f?.close(); } catch { /* 已关 */ } await fs.promises.rm(part, { force: true }); }
+  }
+  throw Object.assign(new Error('DOWNLOAD_FAILED'), { errors });
+}
+/** 文件在、大小和哈希都和清单一致 */
+export async function verifyFile(file, m) {
+  try { const st = await fs.promises.stat(file); if (st.size !== m.size) return false; const h = crypto.createHash('sha512'); for await (const c of fs.createReadStream(file)) h.update(c); return h.digest('base64') === m.sha512; } catch { return false; }
+}
+/** 缓存目录里除了 keep 以外的安装包、半截文件都删掉（升级完、换了版本、清单作废时） */
+export async function prune(dir, keep = null) {
+  let names = []; try { names = await fs.promises.readdir(dir); } catch { return; }
+  for (const n of names) if (n !== keep && /^Deskforgeon-Setup-.*\.exe(\.part)?$/.test(n)) await fs.promises.rm(path.join(dir, n), { force: true }).catch(() => {});
+}
+/** 启动时清缓存：半截文件，以及不比当前版本新的安装包（已经装上了的）。删不掉的（安装程序还在跑）下次再删 */
+export async function pruneOld(dir, current) {
+  let names = []; try { names = await fs.promises.readdir(dir); } catch { return; }
+  for (const n of names) { const m = /^Deskforgeon-Setup-(\d+\.\d+\.\d+)\.exe(\.part)?$/.exec(n); if (m && (m[2] || !newer(m[1], current))) await fs.promises.rm(path.join(dir, n), { force: true }).catch(() => {}); }
+}
+/** 静默升级安装的参数（electron-builder 的 NSIS 安装包认这些：/S 静默，--updated 保留数据、跳过页面，--force-run 装完启动，/currentuser 只装给当前用户、不要管理员） */
+export const INSTALL_ARGS = ['--updated', '/S', '--force-run', '/currentuser'];

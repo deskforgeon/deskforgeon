@@ -46,7 +46,20 @@ async function settings() {
   main.replaceChildren(s.problem ? el('p', { class: 'bad', role: 'alert' }, t('stateBad') + s.problem.kept) : '', bad, el('div', {},
     check('hideIcons', 'hideIcons', 'hideIconsD', s.hideIcons), el('div', { class: 'row' }, el('div', {}, t('arrange'), el('small', {}, t('arrangeD'))), el('button', { class: 'sec', onclick: () => call('arrange') }, t('arrangeBtn'))), s.autostart === null ? null : check('autostart', 'autostart', null, s.autostart),
     el('div', { class: 'row' }, el('div', {}, t('language')), el('select', { 'aria-label': t('language'), onchange: (e) => call('set', { key: 'lang', value: e.target.value }) }, LANGS.map((l) => [l.id, l.name]).map(([v, l]) => el('option', { value: v, selected: v === pickLang(lang) }, l))))),
-    el('h2', {}, t('parts')), el('p', {}, t('partsD')), el('div', {}, check('showWeather', 'weather', null, s.showWeather), check('showClock', 'clock', null, s.showClock), check('showSysinfo', 'sysinfo', null, s.showSysinfo))); main.scrollTop = top;
+    el('h2', {}, t('parts')), el('p', {}, t('partsD')), el('div', {}, check('showWeather', 'weather', null, s.showWeather), check('showClock', 'clock', null, s.showClock), check('showSysinfo', 'sysinfo', null, s.showSysinfo)), updates(await call('updateState'))); main.scrollTop = top;
 }
-window.dfg.on((m) => { if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } if (m.type === 'settings' && tab === 'settings') settings(); if (m.type === 'tab' && !working && m.tab !== tab) { tab = m.tab; draw(); } if (m.type === 'clean') { const p = document.getElementById('prog'); if (p) p.textContent = `${t('cleaning')} ${m.n} / ${m.of}`; } });
+/** 在线更新：档位、现在的状态、上次检查的结果（失败要看得见） */
+function updates(u) {
+  const when = (iso) => new Date(iso).toLocaleString(lang, { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const act = (label, name) => el('button', { class: 'sec', onclick: async (e) => { e.target.disabled = true; await call(name); } }, label);
+  const notes = u.notes && (u.notes[lang] || u.notes[pickLang(lang)] || u.notes.en);
+  const state = { checking: [t('updChecking')], upToDate: [t('updUpToDate')], available: [t('updAvailable', { v: u.version }), act(t('updDownload'), 'updateDownload')], downloading: [t('updDownloading', { v: u.version, p: u.progress ?? 0 })],
+    ready: [t('updReady', { v: u.version }), act(t('updNow'), 'updateInstall')], installing: [t('updInstalling')], error: [el('span', { class: 'bad', role: 'alert' }, t('updError', { e: u.error }))], idle: [] }[u.status] || [];
+  return el('section', { id: 'update' }, el('h2', {}, t('updates')), el('p', {}, t('updD')),
+    el('div', { class: 'row' }, el('div', {}, t('updMode')), el('select', { 'aria-label': t('updMode'), onchange: (e) => call('set', { key: 'updateMode', value: e.target.value }) }, ['auto', 'notify', 'off'].map((m) => el('option', { value: m, selected: m === u.mode }, t(`upd_${m}`))))),
+    el('div', { class: 'row' }, el('div', { role: 'status' }, t('updCurrent', { v: u.current }), el('small', {}, ...state.filter((x) => typeof x === 'string')), notes ? el('small', { class: 'notes' }, notes) : null, ...state.filter((x) => typeof x !== 'string' && x.tagName === 'SPAN'),
+      u.last ? el('small', {}, t('updLast', { t: when(u.last.at) }) + (u.last.ok ? (u.last.error ? ` · ${t('updPartial', { e: u.last.error })}` : '') : ` · ${t('updLastFail')}`)) : null),
+      el('div', { class: 'btns' }, ...state.filter((x) => typeof x !== 'string' && x.tagName === 'BUTTON'), ['checking', 'downloading', 'installing', 'ready'].includes(u.status) ? null : act(t('updCheck'), 'updateCheck'))));
+}
+window.dfg.on((m) => { if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } if (m.type === 'settings' && tab === 'settings') settings(); if (m.type === 'update' && tab === 'settings') { const old = document.getElementById('update'); if (old) old.replaceWith(updates(m.view)); } if (m.type === 'tab' && !working && m.tab !== tab) { tab = m.tab; draw(); } if (m.type === 'clean') { const p = document.getElementById('prog'); if (p) p.textContent = `${t('cleaning')} ${m.n} / ${m.of}`; } });
 draw();

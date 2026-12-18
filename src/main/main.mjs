@@ -9,7 +9,10 @@ import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES } from '../cor
 import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
-import { migrate, VERSION, SYSINFO } from '../core/migrate.mjs';
+import { migrate, VERSION, SYSINFO, UPDATE } from '../core/migrate.mjs';
+import { updater, spawnInstaller } from './updater.mjs';
+import { KEYS } from '../core/update-keys.mjs';
+import { SOURCES } from '../core/update-sources.mjs';
 import { sysinfo } from './sysinfo.mjs';
 import { tidyNames, validTz, zoneName, CITIES } from '../ui/clock.mjs';
 import { selftestAllowed, SANDBOX_KEY } from '../core/selftest-guard.mjs';
@@ -48,7 +51,7 @@ function defaults() {
   const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, overrides: {}, groupOf: {},
     boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false })),
     weather: { show: true, cities: [], active: null }, notes: [{ id: 'n1', text: '', color: 0 }],
-    clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] }, sysinfo: SYSINFO() }; // 伦敦、纽约是按惯例放的，可删
+    clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] }, sysinfo: SYSINFO(), update: UPDATE() }; // 伦敦、纽约是按惯例放的，可删
   arrange(s, area()); return s;
 }
 function arrangeCards() { arrange(S(), area()); for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); store.touch(); }
@@ -88,7 +91,8 @@ async function openCard(id) {
 function setupCard(id, w) {
   cards.set(id, w); lock(w);
   w.once('ready-to-show', () => { if (w.isDestroyed()) return; w.setBounds(boundsOf(specOf(id))); w.showInactive(); w.attached = win32.attachToDesktop(w); applyIcons(); });
-  for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => win32.sendToBottom(w)); // 点了会浮上来，立刻垫回去
+  for (const ev of ['focus', 'blur', 'show']) w.on(ev, () => win32.sendToBottom(w));
+  w.on('session-end', () => upd.sessionEnding()); // 关机、注销：不在这时装更新 // 点了会浮上来，立刻垫回去
   w.on('moved', () => { const s = specOf(id); if (!s) return; const b = w.getBounds(); s.x = b.x; s.y = b.y; store.touch(); });
   w.on('closed', () => { if (cards.get(id) === w) cards.delete(id); if (!quitting && wanted().includes(id)) setTimeout(() => { if (!quitting && wanted().includes(id)) openCard(id); }, 1500); }); // 资源管理器重启会带走挂在它名下的窗口
 }
@@ -100,6 +104,12 @@ function syncCards() {
 }
 /** 每秒的读数只发给系统信息卡片，不发给别的窗口 */
 const sys = sysinfo({ settings: () => S().sysinfo, onView: (data) => { const w = cards.get('sysinfo'); if (w && !w.isDestroyed()) w.webContents.send('push', { type: 'sysinfo', data }); } });
+/** 在线更新：经 Electron 的网络栈（走系统代理）。清单最大 64 KB */
+const httpText = async (url) => { const r = await net.fetch(url, { signal: AbortSignal.timeout(20000), cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); const x = await r.text(); if (x.length > 65536) throw new Error('TOO_BIG'); return x; };
+const httpStream = async (url) => { const r = await net.fetch(url, { signal: AbortSignal.timeout(3600000), cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return { body: r.body }; };
+let updStatus = null; const upd = updater({ current: app.getVersion(), settings: () => S().update, save: () => store.touch(), fetchText: httpText, openStream: httpStream, sources: () => SOURCES, keys: () => KEYS, spawnInstaller, quit: () => app.quit(),
+  cacheDir: () => path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'deskforgeon-updater'), // 程序缓存，不是用户数据；卸载时删（scripts/installer.nsh）
+  notify: (v) => { push({ type: 'update', view: v }); if (v.status !== updStatus) { updStatus = v.status; buildTray(); } } });
 const push = (msg) => { for (const w of [...cards.values(), panel]) if (w && !w.isDestroyed()) w.webContents.send('push', msg); };
 
 /** 每个项目取一次，文件改过再取。返回 { url, done }；取不到时 url 为 null，界面显示空白方块，不拿错的图标顶替 */
@@ -212,6 +222,10 @@ const api = {
   arrange() { arrangeCards(); },
   openPanel({ tab }) { openPanel(tab); },
   attribution() { shell.openExternal(PROVIDER.link); },
+  updateState() { return upd.view(); },
+  updateCheck() { return upd.check({ manual: true }); },
+  updateDownload() { return upd.download(); },
+  updateInstall() { return upd.install(); },
   sysinfo() { return { view: sys.view(), gpu: S().sysinfo.gpu, net: S().sysinfo.net }; },
   settings() { return { lang: S().lang, hideIcons: S().hideIcons, showWeather: S().weather.show, showClock: S().clock.show, showSysinfo: S().sysinfo.show, autostart: app.isPackaged ? app.getLoginItemSettings().openAtLogin : null, problem: store.problem }; },
   async searchCity({ name }) { try { const q = str(name, 80).trim(); return { list: tidyNames(await searchCity(fetcher, q, S().lang), q, S().lang) }; } catch (e) { return { error: String(e.message) }; } },
@@ -229,7 +243,7 @@ const api = {
     if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); else if (act === 'move') { if (!moveTo(l, id, to)) return; } store.touch(); push({ type: list === 'cities' ? 'weather' : 'clock' });
   },
   async set({ key, value }) {
-    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); } else if (key === 'showSysinfo') { S().sysinfo.show = !!value; syncCards(); } else if (key === 'sysGpu' || key === 'sysNet') { S().sysinfo[key === 'sysGpu' ? 'gpu' : 'net'] = typeof value === 'string' && value.length < 300 ? value : null; push({ type: 'sysinfo' }); }
+    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); } else if (key === 'showSysinfo') { S().sysinfo.show = !!value; syncCards(); } else if (key === 'updateMode' && ['auto', 'notify', 'off'].includes(value)) { S().update.mode = value; push({ type: 'update', view: upd.view() }); } else if (key === 'sysGpu' || key === 'sysNet') { S().sysinfo[key === 'sysGpu' ? 'gpu' : 'net'] = typeof value === 'string' && value.length < 300 ? value : null; push({ type: 'sysinfo' }); }
     else if (key === 'hideIcons') { const ok = setHideIcons(!!value); buildTray(); return { ok }; } else if (key === 'autostart' && app.isPackaged) { app.setLoginItemSettings({ openAtLogin: !!value }); return { ok: app.getLoginItemSettings().openAtLogin === !!value }; } else return { ok: false };
     store.touch(); push({ type: 'settings' }); return { ok: true };
   },
@@ -264,12 +278,12 @@ function trayIcon() { // 三个方块：收纳盒
 }
 function buildTray() {
   if (!tray) { tray = new Tray(trayIcon()); tray.setToolTip('Deskforgeon'); tray.on('double-click', () => openPanel('cleanup')); }
-  tray.setContextMenu(Menu.buildFromTemplate([{ label: t('newNote'), click: () => api.newNote({}, null) }, { label: t('cleanup'), click: () => openPanel('cleanup') }, { label: t('privacy'), click: () => openPanel('privacy') }, { label: t('settings'), click: () => openPanel('settings') }, { type: 'separator' },
+  const ready = upd.view(); tray.setContextMenu(Menu.buildFromTemplate([...(ready.status === 'ready' ? [{ label: t('trayUpdate', { v: ready.version }), click: () => upd.install() }, { type: 'separator' }] : []), { label: t('newNote'), click: () => api.newNote({}, null) }, { label: t('cleanup'), click: () => openPanel('cleanup') }, { label: t('privacy'), click: () => openPanel('privacy') }, { label: t('settings'), click: () => openPanel('settings') }, { type: 'separator' },
     { label: t('arrange'), click: arrangeCards }, { label: t('showCards'), type: 'checkbox', checked: S().cardsVisible, click: (m) => { S().cardsVisible = m.checked; store.touch(); syncCards(); } },
     { label: t('hideIcons'), type: 'checkbox', checked: S().hideIcons, click: (m) => { setHideIcons(m.checked); buildTray(); } }, { type: 'separator' }, { label: t('quit'), click: () => app.quit() }]));
 }
 const restoreIcons = () => { try { if (gate.open && (hiddenList || store?.data.hideIcons) && !win32.userTurnedOff()) win32.setIconsVisible(true); } catch { /* 退出途中，尽力 */ } };
-app.on('before-quit', () => { quitting = true; store?.flush(); restoreIcons(); });
+app.on('before-quit', () => { quitting = true; store?.flush(); restoreIcons(); if (!SELFTEST) upd.onQuit(); }); // 下好了的更新在退出时装（关机、注销时不装）
 app.on('window-all-closed', () => {}); // 常驻托盘
 app.on('second-instance', () => openPanel('cleanup'));
 process.on('uncaughtException', (e) => { try { fs.mkdirSync(dataDir, { recursive: true }); fs.appendFileSync(path.join(dataDir, 'errors.log'), `${new Date().toISOString()} ${e?.stack || e}\n`); } catch { /* 写不了日志也要先把图标还回去 */ } restoreIcons(); if (SELFTEST) app.exit(2); else dialog.showErrorBox('Deskforgeon', String(e?.message || e)); });
@@ -282,5 +296,6 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
   updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
   if (store.problem) openPanel('settings');
-  if (SELFTEST) (await import('./selftest.mjs')).run({ sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
+  if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

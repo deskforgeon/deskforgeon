@@ -8,6 +8,7 @@ Free desktop tools for Windows: desktop boxes that tidy your icons, weather, wor
 
 - **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Markdown, your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
 - **Weather** for several cities, and a **world clock**.
+- **Updates** – downloaded in the background and installed when you quit (you can switch to “ask me first” or turn automatic checks off). Every update manifest is signed with our own key and checked before anything is downloaded; the installer must match the signed size and SHA-512.
 - **System monitor** – CPU, GPU (load, memory, temperature where Windows reports it), memory and network, updated every second. Read from the same Windows counters as Task Manager, without administrator rights or drivers; it only samples while the card is shown.
 - **Notes** that save as you type.
 - **Cleanup** – temporary files, crash dumps, browser caches.

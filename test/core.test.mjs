@@ -75,7 +75,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 6); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 7); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -180,7 +180,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 6);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 7);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -206,7 +206,7 @@ test('every source module parses', async () => {
   const { execFileSync } = await import('node:child_process'); const dir = new URL('../src/', import.meta.url);
   const files = fs.readdirSync(dir, { recursive: true }).filter((f) => /\.(mjs|cjs)$/.test(f));
   assert.ok(files.length > 10);
-  for (const f of files) execFileSync(process.execPath, ['--check', new URL(f.replaceAll('\\', '/'), dir).pathname], { stdio: 'pipe' });
+  const { fileURLToPath } = await import('node:url'); for (const f of files) execFileSync(process.execPath, ['--check', path.join(fileURLToPath(dir), f)], { stdio: 'pipe' }); // Windows 上 URL 的 pathname 是 /D:/…，不能直接当路径
 });
 
 test('trashItems: asks first, re-checks, verifies, logs counts only', async () => {
@@ -245,4 +245,54 @@ test('sysinfo: GPU load like Task Manager, adapter and network choice, formattin
   assert.deepEqual([rate(955), rate(1536), rate(18 * 1024), rate(3.2 * 1024 * 1024), rate(null), rate(-1)], ['955 B/s', '1.5 KB/s', '18 KB/s', '3.2 MB/s', '—', '—']); assert.deepEqual([gb(2 ** 30 * 15.12), gb(undefined)], ['15.1', '—']);
   const r = []; for (let i = 0; i < 65; i++) ring(r, i); assert.equal(r.length, 60); assert.equal(r[0], 5);
   assert.equal(sparkline([0, 0], 10, 10), '0.0,9.0 10.0,9.0'); assert.equal(sparkline([0, 50], 10, 10, 100), '0.0,9.0 10.0,5.0'); assert.equal(sparkline([], 10, 10), '');
+});
+
+test('update: signed manifest, highest verified source, verified download, cache pruning', async () => {
+  const U = await import('../src/core/update.mjs'); const crypto = await import('node:crypto');
+  const pair = () => { const k = crypto.generateKeyPairSync('ed25519'); return { priv: k.privateKey, pub: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }; };
+  const a = pair(), b = pair(); const keys = { k1: a.pub };
+  const bin = crypto.randomBytes(5000); const man = (v, extra = {}) => ({ app: 'deskforgeon', version: v, file: `Deskforgeon-Setup-${v}.exe`, size: bin.length, sha512: crypto.createHash('sha512').update(bin).digest('base64'), staging: 100, notes: { en: 'x' }, ...extra });
+  const good = U.signManifest(man('0.9.0'), a.priv, 'k1'); assert.equal(U.verifyManifest(good, keys).version, '0.9.0');
+  const env = JSON.parse(good); const forged = JSON.stringify({ ...env, payload: Buffer.from(JSON.stringify(man('9.9.9'))).toString('base64') });
+  const bad = (text, code) => assert.throws(() => U.verifyManifest(text, keys), new RegExp(code));
+  bad(forged, 'BAD_SIGNATURE'); bad(U.signManifest(man('0.9.0'), b.priv, 'k1'), 'BAD_SIGNATURE'); bad(U.signManifest(man('0.9.0'), a.priv, 'k2'), 'UNKNOWN_KEY'); bad('{', 'BAD_JSON'); bad('{"v":2}', 'BAD_FORMAT');
+  bad(U.signManifest(man('0.9.0', { file: '../evil.exe' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9.0', { file: 'Deskforgeon-Setup-0.8.0.exe' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9.0', { app: 'other' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9'), a.priv, 'k1'), 'BAD_FIELDS');
+  assert.ok(U.newer('0.10.0', '0.9.9') && U.newer('1.0.0', '0.99.99') && !U.newer('0.4.0', '0.4.0') && !U.newer('0.3.9', '0.4.0'));
+  assert.ok(U.inRollout(9, 10) && !U.inRollout(10, 10) && U.inRollout(99, 100) && !U.inRollout(0, 0));
+  // 来源：一个连不上、一个旧、一个新 → 取新的；失败的原因留着
+  const texts = { dead: null, old: U.signManifest(man('0.5.0'), a.priv, 'k1'), fresh: U.signManifest(man('0.9.0'), a.priv, 'k1'), fake: forged };
+  const src = (name) => ({ name, manifest: name, file: (v, f) => `${name}/${v}/${f}` }); const fetchText = async (u) => { if (!texts[u]) throw new Error('HTTP 404'); return texts[u]; };
+  const r = await U.checkSources([src('dead'), src('old'), src('fake'), src('fresh')], { fetchText, keys }); assert.equal(r.manifest.version, '0.9.0'); assert.deepEqual(r.from.map((s) => s.name), ['fresh']); assert.deepEqual(r.errors, { dead: 'HTTP 404', fake: 'BAD_SIGNATURE' });
+  await assert.rejects(U.checkSources([src('dead'), src('fake')], { fetchText, keys }), (e) => e.message === 'NO_SOURCE' && e.errors.fake === 'BAD_SIGNATURE');
+  // 下载：第一个来源给的是改过的文件 → 换下一个；文件对上了才留下
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-upd-')); const m = U.verifyManifest(texts.fresh, keys); const tampered = Buffer.from(bin); tampered[10] ^= 1;
+  const bodies = { 'evil/0.9.0/Deskforgeon-Setup-0.9.0.exe': tampered, 'big/0.9.0/Deskforgeon-Setup-0.9.0.exe': Buffer.concat([bin, bin]), 'ok/0.9.0/Deskforgeon-Setup-0.9.0.exe': bin };
+  const openStream = async (u) => { if (!bodies[u]) throw new Error('HTTP 404'); return { body: (async function* () { for (let i = 0; i < bodies[u].length; i += 1000) yield bodies[u].subarray(i, i + 1000); })() }; };
+  await assert.rejects(U.download(m, [src('evil'), src('big'), src('none')], { dir, openStream }), (e) => e.message === 'DOWNLOAD_FAILED' && e.errors.evil === 'HASH_MISMATCH' && e.errors.big === 'TOO_BIG' && e.errors.none === 'HTTP 404');
+  assert.deepEqual(fs.readdirSync(dir), []); // 半截的删了
+  const got = await U.download(m, [src('evil'), src('ok')], { dir, openStream }); assert.ok(fs.readFileSync(got).equals(bin)); assert.ok(await U.verifyFile(got, m));
+  assert.equal(await U.download(m, [], { dir, openStream }), got); // 已经下好的不再下
+  for (const n of ['Deskforgeon-Setup-0.4.0.exe', 'Deskforgeon-Setup-0.5.0.exe', 'Deskforgeon-Setup-0.6.0.exe.part', 'other.txt']) fs.writeFileSync(path.join(dir, n), 'x');
+  await U.pruneOld(dir, '0.5.0'); assert.deepEqual(fs.readdirSync(dir).sort(), ['Deskforgeon-Setup-0.9.0.exe', 'other.txt']);
+  const { KEYS } = await import('../src/core/update-keys.mjs'); const { SOURCES } = await import('../src/core/update-sources.mjs');
+  assert.ok(Object.keys(KEYS).length >= 1); assert.ok(SOURCES.length >= 1 && SOURCES.every((s) => s.manifest.startsWith('https://') && s.file('1.2.3', 'Deskforgeon-Setup-1.2.3.exe').startsWith('https://')));
+});
+
+test('updater: auto downloads, ask-first waits, staged rollout, installs on quit but not at shutdown', async () => {
+  const { updater } = await import('../src/main/updater.mjs'); const U = await import('../src/core/update.mjs'); const crypto = await import('node:crypto');
+  const k = crypto.generateKeyPairSync('ed25519'); const keys = { k1: k.publicKey.export({ type: 'spki', format: 'der' }).toString('base64') }; const bin = crypto.randomBytes(3000);
+  const text = (staging = 100) => U.signManifest({ app: 'deskforgeon', version: '0.9.0', file: 'Deskforgeon-Setup-0.9.0.exe', size: bin.length, sha512: crypto.createHash('sha512').update(bin).digest('base64'), staging }, k.privateKey, 'k1');
+  const make = (mode, { staging = 100, bucket = 50, fail = false } = {}) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-u-')); const s = { mode, bucket, last: null }; const spawned = [], seen = [];
+    const u = updater({ current: '0.4.0', settings: () => s, save: () => {}, notify: (v) => seen.push(v.status), cacheDir: () => dir, keys: () => keys, quit: () => spawned.push('quit'),
+      sources: () => [{ name: 'local', manifest: 'm', file: () => 'f' }], fetchText: async () => { if (fail) throw new Error('HTTP 503'); return text(staging); },
+      openStream: async () => ({ body: (async function* () { yield bin; })() }), spawnInstaller: (f, a) => { spawned.push([path.basename(f), a]); return {}; } });
+    return { u, s, spawned, seen, dir }; };
+  const auto = make('auto'); await auto.u.check(); assert.equal(auto.u.view().status, 'ready'); assert.ok(auto.seen.includes('downloading')); assert.equal(auto.s.last.ok, true);
+  assert.equal(auto.u.onQuit(), true); assert.deepEqual(auto.spawned, [['Deskforgeon-Setup-0.9.0.exe', U.INSTALL_ARGS]]); // 退出时装，不再调 quit（已经在退出）
+  const down = make('auto'); await down.u.check(); down.u.sessionEnding(); assert.equal(down.u.onQuit(), false); assert.deepEqual(down.spawned, []); // 关机时不装
+  const ask = make('notify'); await ask.u.check(); assert.equal(ask.u.view().status, 'available'); assert.equal(ask.u.onQuit(), false); await ask.u.download(); assert.equal(ask.u.view().status, 'ready');
+  assert.equal(ask.u.install(), true); assert.deepEqual(ask.spawned.at(-1), 'quit');
+  const off = make('off'); await off.u.check({ manual: true }); assert.equal(off.u.view().status, 'available'); // 关闭档：手动查还能查到，不自动下
+  const held = make('auto', { staging: 10, bucket: 50 }); await held.u.check(); assert.equal(held.u.view().status, 'upToDate'); await held.u.check({ manual: true }); assert.equal(held.u.view().status, 'ready'); // 没轮到的手动查仍能拿到
+  const bad = make('auto', { fail: true }); await bad.u.check(); assert.equal(bad.u.view().status, 'error'); assert.match(bad.u.view().error, /local: HTTP 503/); assert.equal(bad.s.last.ok, false); assert.match(bad.s.last.error, /HTTP 503/);
 });

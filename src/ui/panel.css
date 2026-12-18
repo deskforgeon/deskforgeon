@@ -7,3 +7,6 @@ input[type=checkbox]{width:18px;height:18px;accent-color:var(--teal);flex:none}b
 button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--teal);outline-offset:2px}.big{font-size:30px;font-weight:300;margin:0 0 4px}.sec{background:none;border:1px solid var(--line);border-radius:7px;padding:7px 14px;cursor:pointer;background:#fff}.bad{color:#9d2b22}
 h2{font-size:15px;margin:26px 0 4px}
 .lines p{margin:0 0 6px;color:var(--ink)}
+
+/* 更新 */
+#update .btns{display:flex;gap:6px;flex:none}#update small{display:block}#update .notes{white-space:pre-line;margin-top:2px}#update .bad{display:block;margin-top:2px}
