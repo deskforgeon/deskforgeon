@@ -46,7 +46,7 @@ async function settings() {
   main.replaceChildren(s.problem ? el('p', { class: 'bad', role: 'alert' }, t('stateBad') + s.problem.kept) : '', bad, el('div', {},
     check('hideIcons', 'hideIcons', 'hideIconsD', s.hideIcons), el('div', { class: 'row' }, el('div', {}, t('arrange'), el('small', {}, t('arrangeD'))), el('button', { class: 'sec', onclick: () => call('arrange') }, t('arrangeBtn'))), s.autostart === null ? null : check('autostart', 'autostart', null, s.autostart),
     el('div', { class: 'row' }, el('div', {}, t('language')), el('select', { 'aria-label': t('language'), onchange: (e) => call('set', { key: 'lang', value: e.target.value }) }, LANGS.map((l) => [l.id, l.name]).map(([v, l]) => el('option', { value: v, selected: v === pickLang(lang) }, l))))),
-    el('h2', {}, t('parts')), el('p', {}, t('partsD')), el('div', {}, check('showWeather', 'weather', null, s.showWeather), check('showClock', 'clock', null, s.showClock))); main.scrollTop = top;
+    el('h2', {}, t('parts')), el('p', {}, t('partsD')), el('div', {}, check('showWeather', 'weather', null, s.showWeather), check('showClock', 'clock', null, s.showClock), check('showSysinfo', 'sysinfo', null, s.showSysinfo))); main.scrollTop = top;
 }
 window.dfg.on((m) => { if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } if (m.type === 'settings' && tab === 'settings') settings(); if (m.type === 'tab' && !working && m.tab !== tab) { tab = m.tab; draw(); } if (m.type === 'clean') { const p = document.getElementById('prog'); if (p) p.textContent = `${t('cleaning')} ${m.n} / ${m.of}`; } });
 draw();

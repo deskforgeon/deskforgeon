@@ -75,7 +75,8 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 5);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 6); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
 test('privacy: 只清勾选的；扫描后改过的、密码、范围外的不碰；记录里没有名字；浏览器开着就跳过', async () => {
@@ -179,7 +180,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 5);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 6);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -229,4 +230,19 @@ test('trashItems: asks first, re-checks, verifies, logs counts only', async () =
   assert.deepEqual(r2, { asked: 2, deleted: 0, skipped: { FAILED: 1, NOT_GONE: 1 } });
   const log = fs.readFileSync(journalFile, 'utf8'); assert.equal(log.trim().split('\n').length, 2);
   for (const n of ['报告', '目录', '公用', '.txt', root]) assert.ok(!log.includes(n), n);
+});
+
+test('sysinfo: GPU load like Task Manager, adapter and network choice, formatting', async () => {
+  const { gpuLoad, byLuid, pickGpu, pickNet, rate, gb, ring, sparkline, luidKey } = await import('../src/core/sysinfo.mjs');
+  const L = 'luid_0x00000000_0x0001268D_phys_0';
+  // 同一引擎各进程相加，再取最忙的引擎；不认得的实例名不算；最多 100
+  const load = gpuLoad([{ name: `pid_1_${L}_eng_0_engtype_3D`, value: 20 }, { name: `pid_2_${L}_eng_0_engtype_3D`, value: 15 }, { name: `pid_1_${L}_eng_3_engtype_VideoDecode`, value: 30 }, { name: 'junk', value: 99 },
+    { name: 'pid_3_luid_0x00000000_0x00009999_phys_0_eng_0_engtype_3D', value: 70 }, { name: 'pid_4_luid_0x00000000_0x00009999_phys_0_eng_0_engtype_3D', value: 70 }]);
+  assert.deepEqual(load, { '0x00000000_0x0001268d': 35, '0x00000000_0x00009999': 100 });
+  assert.deepEqual(byLuid([{ name: L, value: 5 }, { name: 'x', value: 1 }]), { '0x00000000_0x0001268d': 5 }); assert.equal(luidKey(0, 0x1268d), '0x00000000_0x0001268d');
+  const gs = [{ luid: 'a', dedicated: 512 }, { luid: 'b', dedicated: 4096 }]; assert.equal(pickGpu(gs, null).luid, 'b'); assert.equal(pickGpu(gs, 'a').luid, 'a'); assert.equal(pickGpu(gs, 'gone').luid, 'b'); assert.equal(pickGpu([], null), null);
+  const tot = { 'Wi-Fi': 900, 'vEthernet (WSL)': 1000, 'isatap.{x}': 5000, Ethernet: 10 }; assert.equal(pickNet(tot, null), 'vEthernet (WSL)'); assert.equal(pickNet(tot, 'Ethernet'), 'Ethernet'); assert.equal(pickNet(tot, 'isatap.{x}'), 'vEthernet (WSL)'); assert.equal(pickNet({}, null), null);
+  assert.deepEqual([rate(955), rate(1536), rate(18 * 1024), rate(3.2 * 1024 * 1024), rate(null), rate(-1)], ['955 B/s', '1.5 KB/s', '18 KB/s', '3.2 MB/s', '—', '—']); assert.deepEqual([gb(2 ** 30 * 15.12), gb(undefined)], ['15.1', '—']);
+  const r = []; for (let i = 0; i < 65; i++) ring(r, i); assert.equal(r.length, 60); assert.equal(r[0], 5);
+  assert.equal(sparkline([0, 0], 10, 10), '0.0,9.0 10.0,9.0'); assert.equal(sparkline([0, 50], 10, 10, 100), '0.0,9.0 10.0,5.0'); assert.equal(sparkline([], 10, 10), '');
 });

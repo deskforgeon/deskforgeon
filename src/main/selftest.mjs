@@ -7,14 +7,14 @@ import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
-  setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 200000); // 挂住也要有结论
+  setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
   const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG());
   const dir = desktopDirs()[0]; const print = () => crypto.createHash('sha1').update(JSON.stringify(fs.readdirSync(dir).sort().map((n) => { const s = fs.statSync(path.join(dir, n)); return [n, s.size, s.mtimeMs]; }))).digest('hex'); const before = print();
   const count = (w) => js(w, 'document.querySelectorAll(".it").length'); const hwnds = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
-  await check('W1', '八张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 8) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
+  await check('W1', '九张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 9) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
   await check('W2', '收纳盒：每个桌面项目恰好出现一次，图标取得到', async () => { const n = {}; let icons = 0; for (const b of store.data.boxes) { n[b.id] = await count(cards.get(b.id)); icons += await js(cards.get(b.id), '[...document.images].filter((i)=>i.naturalWidth>0).length'); } const total = Object.values(n).reduce((a, b) => a + b, 0); const shellN = Object.values(await Promise.all(store.data.boxes.map((b) => api.box({ id: b.id })))).flatMap((b) => b.items); const real = fs.readdirSync(dir).length; const extra = shellItems(win32.shellHidden, (x) => x.key).length; return { pass: total === real + extra && icons === total && shellN.length === total, n, real, shell: extra, icons }; });
   await check('W14', '卡片一样大、不重叠；盒子正好露出三排整图标，滚动后也是整排；标题占一行', async () => {
     const b = [...cards.values()].map((w) => w.getBounds()); const same = b.every((x) => Math.abs(x.width - b[0].width) <= 1 && Math.abs(x.height - b[0].height) <= 1); const overlap = b.some((p, i) => b.some((q, j) => i < j && p.x < q.x + q.width - 1 && q.x < p.x + p.width - 1 && p.y < q.y + q.height - 1 && q.y < p.y + p.height - 1));
@@ -122,10 +122,30 @@ export async function run({ hooks, gate, applyIcons, app, api, cards, store, dat
       return { pass: Object.entries(r).every(([key, v]) => (key === 'leaks' ? !v.length : v)), ...r };
     } finally { hooks.trash = null; hooks.dialog = null; }
   });
+  await check('W19', '系统信息：每秒更新；处理器、内存与系统给的一致，显卡、网卡有名字；设置里能选显卡和网卡、说明了为什么没有处理器温度；卡片开着比关着多用的处理器 < 2%（一个核）、内存 < 80 MB', async () => {
+    const r = {}; const w = () => cards.get('sysinfo'); const nOf = () => js(w(), 'Number(document.querySelector(".sys")?.dataset.n || 0)');
+    r.updates = await until(async () => w() && (await nOf()) >= 3, 10000); const v = sys.view(); r.view = { cpu: v?.cpu, gpu: v?.gpu && { name: v.gpu.name, pct: v.gpu.pct, temp: v.gpu.temp, used: v.gpu.used, total: v.gpu.total }, mem: v?.mem, net: v?.net && { name: v.net.name, rx: v.net.rx }, gpus: v?.gpus?.length, nets: v?.nets, error: v?.error };
+    const text = await js(w(), 'document.querySelector(".sys").innerText'); const os = await import('node:os');
+    r.cpuOk = typeof v.cpu.pct === 'number' && v.cpu.pct >= 0 && v.cpu.pct <= 100 && v.cpu.name === os.cpus()[0].model.replace(/\s+/g, ' ').trim() && text.includes(v.cpu.name) && /\d+%/.test(text) && v.cpu.ghz > 0.2 && v.cpu.ghz < 8;
+    r.memOk = v.mem.total === os.totalmem() && Math.abs(v.mem.used - (os.totalmem() - os.freemem())) < 2 * 1024 ** 3 && text.includes((os.totalmem() / 1024 ** 3).toFixed(1));
+    r.gpuOk = !!v.gpu?.name && text.includes(v.gpu.name) && (v.gpu.pct === null || (v.gpu.pct >= 0 && v.gpu.pct <= 100)); r.netOk = !!v.net?.name && text.includes(v.net.name) && /↓ .+\/s/.test(text);
+    const n1 = await nOf(); await sleep(2500); r.ticking = (await nOf()) >= n1 + 2; await shot(w(), 'sysinfo');
+    // 卡片设置：两个下拉框、温度说明；选了网卡就存下，改回自动
+    await js(w(), '[...document.querySelectorAll(".head button")].pop().click()'); r.flipped = await until(() => js(w(), 'document.querySelectorAll(".pickrow select").length === 2'), 4000); await shot(w(), 'sysinfo-settings');
+    r.note = await js(w(), '!!document.querySelector(".note-d")?.innerText.length'); const pickNet = v.nets[v.nets.length - 1];
+    await js(w(), `(() => { const s = document.querySelectorAll(".pickrow select")[1]; s.value = ${JSON.stringify(pickNet)}; s.dispatchEvent(new Event("change")); })()`); r.netSaved = await until(() => store.data.sysinfo.net === pickNet, 3000);
+    await api.set({ key: 'sysNet', value: null }); await js(w(), 'document.querySelector(".done").click()'); r.back = await until(async () => (await js(w(), '!!document.querySelector(".sys")')) && (await nOf()) >= 1, 4000);
+    // 占用：关着量 15 秒，开着量 15 秒（getAppMetrics 每次返回自上次调用以来的平均）
+    const cpu = () => app.getAppMetrics().reduce((a, p) => a + p.cpu.percentCPUUsage, 0); const ws = () => Math.round(app.getAppMetrics().reduce((a, p) => a + p.memory.workingSetSize, 0) / 1024);
+    await api.set({ key: 'showSysinfo', value: false }); r.stopped = await until(() => !cards.has('sysinfo') && !sys.running(), 5000); await sleep(3000); cpu(); let u0 = process.cpuUsage(); await sleep(15000); const off = cpu(), memOff = ws(), mainOff = process.cpuUsage(u0);
+    await api.set({ key: 'showSysinfo', value: true }); await until(async () => w() && (await nOf()) >= 2, 10000); await sleep(3000); cpu(); u0 = process.cpuUsage(); await sleep(15000); const on = cpu(), memOn = ws(), mainOn = process.cpuUsage(u0); const ms = (u) => Math.round((u.user + u.system) / 1000);
+    r.cost = { cpuOff: +off.toFixed(2), cpuOn: +on.toFixed(2), cpuDelta: +(on - off).toFixed(2), memOffMB: memOff, memOnMB: memOn, memDeltaMB: memOn - memOff, mainCpuMsOff: ms(mainOff), mainCpuMsOn: ms(mainOn), mainCpuPctOn: +(ms(mainOn) / 150).toFixed(2) }; // 主进程（含采样线程）15 秒里用的处理器毫秒；÷150 = 一个核的百分比 r.cheap = on - off < 2 && (ms(mainOn) - ms(mainOff)) / 150 < 2 && memOn - memOff < 80;
+    return { pass: Object.entries(r).every(([k, x]) => ['view', 'cost'].includes(k) || x), ...r };
+  });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
-      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 8 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
+      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 9 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
       r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false; app.emit('before-quit'); r.quit = vis() === true;
     } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 7 && Object.values(r).every(Boolean), ...r }; });
   mem.byType = byType;

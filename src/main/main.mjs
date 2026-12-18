@@ -9,7 +9,8 @@ import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES } from '../cor
 import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
-import { migrate, VERSION } from '../core/migrate.mjs';
+import { migrate, VERSION, SYSINFO } from '../core/migrate.mjs';
+import { sysinfo } from './sysinfo.mjs';
 import { tidyNames, validTz, zoneName, CITIES } from '../ui/clock.mjs';
 import { selftestAllowed, SANDBOX_KEY } from '../core/selftest-guard.mjs';
 import { PROVIDER, refresh, searchCity, singleFlight } from '../core/weather.mjs';
@@ -47,13 +48,14 @@ function defaults() {
   const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, overrides: {}, groupOf: {},
     boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false })),
     weather: { show: true, cities: [], active: null }, notes: [{ id: 'n1', text: '', color: 0 }],
-    clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] } }; // 伦敦、纽约是按惯例放的，可删
+    clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] }, sysinfo: SYSINFO() }; // 伦敦、纽约是按惯例放的，可删
   arrange(s, area()); return s;
 }
 function arrangeCards() { arrange(S(), area()); for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); store.touch(); }
-const specOf = (id) => (id === 'weather' || id === 'clock' ? S()[id] : S().boxes.find((b) => b.id === id) || S().notes.find((n) => n.id === id));
-const kindOfCard = (id) => (id === 'weather' || id === 'clock' ? id : S().boxes.some((b) => b.id === id) ? 'box' : 'note');
-const wanted = () => (S().cardsVisible ? [...S().boxes.map((b) => b.id), ...S().notes.map((n) => n.id), ...['weather', 'clock'].filter((k) => S()[k].show)] : []);
+const WIDGETS = ['weather', 'clock', 'sysinfo'];
+const specOf = (id) => (WIDGETS.includes(id) ? S()[id] : S().boxes.find((b) => b.id === id) || S().notes.find((n) => n.id === id));
+const kindOfCard = (id) => (WIDGETS.includes(id) ? id : S().boxes.some((b) => b.id === id) ? 'box' : 'note');
+const wanted = () => (S().cardsVisible ? [...S().boxes.map((b) => b.id), ...S().notes.map((n) => n.id), ...WIDGETS.filter((k) => S()[k].show)] : []);
 /** 换了显示器、分辨率后，卡片不能落在屏幕外 */
 function onScreen(s) { const a = screen.getDisplayMatching({ x: s.x, y: s.y, width: s.w, height: s.h }).workArea; const w = Math.min(s.w, a.width), h = Math.min(s.h, a.height); return { x: Math.round(Math.min(Math.max(s.x, a.x), a.x + a.width - w)), y: Math.round(Math.min(Math.max(s.y, a.y), a.y + a.height - h)), width: w, height: h }; }
 const HEAD = 38;
@@ -94,8 +96,10 @@ function closeCard(id) { const w = cards.get(id); cards.delete(id); if (w && !w.
 function syncCards() {
   const want = wanted();
   for (const id of [...cards.keys()]) if (!want.includes(id)) closeCard(id);
-  want.forEach(openCard); applyIcons();
+  want.forEach(openCard); applyIcons(); sys.want(want.includes('sysinfo')); // 卡片不显示就不采样
 }
+/** 每秒的读数只发给系统信息卡片，不发给别的窗口 */
+const sys = sysinfo({ settings: () => S().sysinfo, onView: (data) => { const w = cards.get('sysinfo'); if (w && !w.isDestroyed()) w.webContents.send('push', { type: 'sysinfo', data }); } });
 const push = (msg) => { for (const w of [...cards.values(), panel]) if (w && !w.isDestroyed()) w.webContents.send('push', msg); };
 
 /** 每个项目取一次，文件改过再取。返回 { url, done }；取不到时 url 为 null，界面显示空白方块，不拿错的图标顶替 */
@@ -208,7 +212,8 @@ const api = {
   arrange() { arrangeCards(); },
   openPanel({ tab }) { openPanel(tab); },
   attribution() { shell.openExternal(PROVIDER.link); },
-  settings() { return { lang: S().lang, hideIcons: S().hideIcons, showWeather: S().weather.show, showClock: S().clock.show, autostart: app.isPackaged ? app.getLoginItemSettings().openAtLogin : null, problem: store.problem }; },
+  sysinfo() { return { view: sys.view(), gpu: S().sysinfo.gpu, net: S().sysinfo.net }; },
+  settings() { return { lang: S().lang, hideIcons: S().hideIcons, showWeather: S().weather.show, showClock: S().clock.show, showSysinfo: S().sysinfo.show, autostart: app.isPackaged ? app.getLoginItemSettings().openAtLogin : null, problem: store.problem }; },
   async searchCity({ name }) { try { const q = str(name, 80).trim(); return { list: tidyNames(await searchCity(fetcher, q, S().lang), q, S().lang) }; } catch (e) { return { error: String(e.message) }; } },
   async addCity({ city }) {
     const x = S().weather, lat = Number(city?.lat), lon = Number(city?.lon); if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error('BAD_ARG'); const same = x.cities.find((c) => c.lat === lat && c.lon === lon); if (same) { x.active = same.id; store.touch(); push({ type: 'weather' }); return { ok: true }; }
@@ -224,7 +229,7 @@ const api = {
     if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); else if (act === 'move') { if (!moveTo(l, id, to)) return; } store.touch(); push({ type: list === 'cities' ? 'weather' : 'clock' });
   },
   async set({ key, value }) {
-    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); }
+    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); } else if (key === 'showSysinfo') { S().sysinfo.show = !!value; syncCards(); } else if (key === 'sysGpu' || key === 'sysNet') { S().sysinfo[key === 'sysGpu' ? 'gpu' : 'net'] = typeof value === 'string' && value.length < 300 ? value : null; push({ type: 'sysinfo' }); }
     else if (key === 'hideIcons') { const ok = setHideIcons(!!value); buildTray(); return { ok }; } else if (key === 'autostart' && app.isPackaged) { app.setLoginItemSettings({ openAtLogin: !!value }); return { ok: app.getLoginItemSettings().openAtLogin === !!value }; } else return { ok: false };
     store.touch(); push({ type: 'settings' }); return { ok: true };
   },
@@ -277,5 +282,5 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
   updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
   if (store.problem) openPanel('settings');
-  if (SELFTEST) (await import('./selftest.mjs')).run({ hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  if (SELFTEST) (await import('./selftest.mjs')).run({ sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

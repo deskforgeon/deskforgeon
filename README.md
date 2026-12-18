@@ -2,12 +2,13 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
+Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, system monitor, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
 
 ## What it does
 
 - **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Markdown, your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
 - **Weather** for several cities, and a **world clock**.
+- **System monitor** – CPU, GPU (load, memory, temperature where Windows reports it), memory and network, updated every second. Read from the same Windows counters as Task Manager, without administrator rights or drivers; it only samples while the card is shown.
 - **Notes** that save as you type.
 - **Cleanup** – temporary files, crash dumps, browser caches.
 - **Privacy cleanup** – your own account's recent files, Run/address-bar/search history, activity history, clipboard, DNS cache, and per-browser history, cookies and form data. No administrator rights; browser passwords are never touched.

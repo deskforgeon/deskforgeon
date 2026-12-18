@@ -2,6 +2,7 @@ import { el, call, wxIcon } from './dom.mjs';
 import { tr, intlTag } from './i18n.mjs';
 import { clockAt, diffText } from './clock.mjs';
 import { places, sortable } from './places.mjs';
+import { sysCard } from './sysinfo.mjs';
 const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
 const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
 function grip() { const g = el('div', { class: 'grip' }); g.onpointerdown = (e) => { g.setPointerCapture(e.pointerId); const x = e.screenX - innerWidth, y = e.screenY - innerHeight; let last = 0; g.onpointermove = (m) => { if (m.timeStamp - last < 16) return; last = m.timeStamp; call('resize', { id, w: m.screenX - x, h: m.screenY - y }); }; g.onpointerup = () => { g.onpointermove = null; }; }; return g; }
@@ -74,7 +75,17 @@ async function clock() {
     clearTimeout(clockT); clockT = setTimeout(tick, Math.min(60020 - (now % 60000), 10000)); }; // 最多 10 秒看一次：睡眠唤醒、改系统时间后也能跟上
   shown(el('div', { class: 'card clock' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('clock')), el('span', { class: 'sp' }), btn(t('settings'), '⚙', () => flip(true))), body, grip())); tick();
 }
-const draw = { box, note, weather, clock }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
+let live = null; // 系统信息卡片每秒的读数直接交给它，不重画
+async function sys() {
+  const my = ++turn; const d = await call('sysinfo'); if (my !== turn) return;
+  if (setting) { live = null; const opt = (v, label, on) => el('option', { value: v, selected: on }, label); const sel = (key, now, list) => el('select', { onchange: (e) => call('set', { key, value: e.target.value || null }) }, opt('', t('sysAuto'), !now), list.map((x) => opt(x.v, x.label, x.v === now)));
+    return shown(el('div', { class: 'card setting' }, el('div', { class: 'head' }, el('span', { class: 'name' }, `${t('sysinfo')} · ${t('settings')}`), el('span', { class: 'sp' }), el('button', { class: 'done', onclick: () => flip(false) }, t('done'))),
+      el('div', { class: 'body' }, el('label', { class: 'pickrow' }, t('sysGpuPick'), sel('sysGpu', d.gpu, (d.view?.gpus || []).map((g) => ({ v: g.luid, label: g.name })))), el('label', { class: 'pickrow' }, t('sysNetPick'), sel('sysNet', d.net, (d.view?.nets || []).map((n) => ({ v: n, label: n })))),
+        el('p', { class: 'note-d' }, t('sysNoTemp')), el('button', { class: 'hide', title: t('hideCardD'), onclick: () => call('set', { key: 'showSysinfo', value: false }) }, t('hideCard'))), grip())); }
+  const c = sysCard(t); live = c.update; c.update(d.view);
+  shown(el('div', { class: 'card sysinfo' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('sysinfo')), el('span', { class: 'sp' }), btn(t('settings'), '⚙', () => flip(true))), el('div', { class: 'body' }, c.node), grip()));
+}
+const draw = { box, note, weather, clock, sysinfo: sys }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
-window.dfg.on((m) => { if (document.querySelector('.sorting') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
+window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
 draw();
