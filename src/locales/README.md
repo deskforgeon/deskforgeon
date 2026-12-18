@@ -1,4 +1,4 @@
-# Translating Deskforgeon / 翻译
+# Translating Deskforgeon
 
 Every piece of text in the app lives in one JSON file per language in this folder. A file placed here is picked up automatically.
 We maintain **English (`en.json`)** and **Simplified Chinese (`zh-CN.json`)** ourselves; every other language is maintained by people who speak it.

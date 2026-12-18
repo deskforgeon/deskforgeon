@@ -1,8 +1,8 @@
 # Deskforgeon
 
-Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
+English · [简体中文](README.zh-CN.md)
 
-简体中文：Windows 免费桌面工具——收纳盒（替代杂乱的桌面图标）、天气、世界时间、便签、垃圾清理、隐私清理。没有广告、弹窗和账号。
+Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
 
 ## What it does
 
