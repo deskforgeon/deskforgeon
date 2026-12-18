@@ -20,6 +20,7 @@ import * as win32 from './win32.mjs';
 import * as reg from './reg.mjs';
 import { privacyTargets, privacyScan, privacyClean } from '../core/privacy.mjs';
 import { sql } from '../core/sqlitex.mjs';
+import { moveTo } from '../core/order.mjs';
 import { shellName, shellImage } from './icons.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)); const UI = path.join(HERE, '..', 'ui');
@@ -203,10 +204,10 @@ const api = {
     const z = S().clock.zones; if (z.length >= 12) return { ok: false, error: 'LIMIT' }; const known = CITIES.find((c) => c.key === zone?.key); if (!known && zone?.tz !== null && !validTz(zone?.tz)) return { ok: false, error: 'BAD_TZ' };
     const n = known ? { key: known.key, tz: known.tz } : zone.tz === null ? { tz: null } : { name: str(zone.name, 100), tz: zone.tz }; if (!z.some((y) => y.tz === n.tz && y.key === n.key && y.name === n.name)) z.push({ id: newId('z'), ...n }); store.touch(); push({ type: 'clock' }); return { ok: true };
   },
-  /** 城市、时区两张表共用：删掉，或往上挪一位 */
-  editList({ list, id, act }) {
+  /** 城市、时区两张表共用：删掉，往上挪一位，或拖到第 to 位 */
+  editList({ list, id, act, to }) {
     const own = list === 'cities' ? S().weather : list === 'zones' ? S().clock : null; if (!own) throw new Error('BAD_ARG'); const l = own[list], i = l.findIndex((x) => x.id === id); if (i < 0) return;
-    if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); store.touch(); push({ type: list === 'cities' ? 'weather' : 'clock' });
+    if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); else if (act === 'move') { if (!moveTo(l, id, to)) return; } store.touch(); push({ type: list === 'cities' ? 'weather' : 'clock' });
   },
   async set({ key, value }) {
     if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); }

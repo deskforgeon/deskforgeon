@@ -13,6 +13,7 @@ import { selftestAllowed } from '../src/core/selftest-guard.mjs';
 import { clockAt, diffText, findCities, CITIES, validTz, tidyNames } from '../src/ui/clock.mjs';
 import { privacyTargets, privacyScan, privacyClean } from '../src/core/privacy.mjs';
 import { sql } from '../src/core/sqlitex.mjs';
+import { moveTo } from '../src/core/order.mjs';
 import { refresh, forecast, searchCity, checkForecast, singleFlight } from '../src/core/weather.mjs';
 import { STR, LANGS, pickLang, tr, cityName } from '../src/ui/i18n.mjs';
 import { checkAll, checkLocale } from '../scripts/check-locales.mjs';
@@ -187,4 +188,14 @@ test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
   for (const n of ['--data', '--desktop', '--clean-root', '--out', '--reg-root']) { const a = [...ok]; a.splice(a.indexOf(n), 2); assert.equal(selftestAllowed(a), false, n); }
   for (const k of ['Software\\Microsoft', 'Software\\Deskforgeon\\SelfTest', 'Software\\Deskforgeon\\SelfTest\\..\\x', 'Software\\Deskforgeon\\SelfTest\\a\\b', 'Software\\Deskforgeon\\SelfTest\\..']) { const a = [...ok]; a[a.length - 1] = k; assert.equal(selftestAllowed(a), false, k); }
   const a = [...ok]; a[a.indexOf('--data') + 1] = '--desktop'; assert.equal(selftestAllowed(a), false, '值缺了被下一个开关顶上');
+});
+
+test('order: 拖动排序挪到指定位置；越界收到两头；找不到、没动、乱给的位置不改', () => {
+  const ids = (l) => l.map((x) => x.id).join('');
+  const l = [...'abcd'].map((id) => ({ id }));
+  assert.equal(moveTo(l, 'd', 0), true); assert.equal(ids(l), 'dabc');
+  assert.equal(moveTo(l, 'd', 2), true); assert.equal(ids(l), 'abdc');
+  assert.equal(moveTo(l, 'a', 99), true); assert.equal(ids(l), 'bdca');
+  assert.equal(moveTo(l, 'a', -5), true); assert.equal(ids(l), 'abdc');
+  assert.equal(moveTo(l, 'a', 0), false); assert.equal(moveTo(l, 'x', 1), false); assert.equal(moveTo(l, 'b', 1.5), false); assert.equal(moveTo(l, 'b', '2'), false); assert.equal(ids(l), 'abdc');
 });
