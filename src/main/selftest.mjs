@@ -88,8 +88,9 @@ export async function run({ upd, sys, hooks, gate, unbury, applyIcons, app, api,
   await check('W17', '界面语言来自语言文件：卡片、面板都换得过去、换得回来；内置城市名跟着语言', async () => {
     const r = {}, was = store.data.lang; const txt = (w) => js(w, 'document.body.innerText'); const p = openPanel('settings'); await until(() => p.isVisible());
     r.options = (await js(p, '[...document.querySelector("select[aria-label]:not(#update select)").options].map((o) => o.value).sort().join()')) === 'en,zh-CN'; // 只看语言下拉框（设置页还有更新档位的下拉框）
-    for (const [lang, wx, panel, city] of [['en', 'Humidity', 'Language', 'London'], ['zh-CN', '湿度', '语言', '伦敦']]) {
-      await api.set({ key: 'lang', value: lang }); const ok = await until(async () => (await txt(cards.get('weather'))).includes(wx) && (await txt(p)).includes(panel), 5000);
+    // 卡片上看日子卡片的「列表」标签：不靠联网（原来看天气的「湿度」，天气取不到时就假失败，2026-12-19）
+    for (const [lang, word, panel, city] of [['en', 'List', 'Language', 'London'], ['zh-CN', '列表', '语言', '伦敦']]) {
+      await api.set({ key: 'lang', value: lang }); const ok = await until(async () => (await js(cards.get('dates'), 'document.querySelector(".dates .head .tabs button")?.textContent || ""')) === word && (await txt(p)).includes(panel), 5000);
       r[lang] = ok && store.data.lang === lang; r[lang + 'City'] = (await js(cards.get('clock'), `(async () => (await import('./i18n.mjs')).cityName('london', ${JSON.stringify(lang)}))()`)) === city;
     }
     await api.set({ key: 'lang', value: was }); r.restored = store.data.lang === was; r.rejectsUnknown = (await api.set({ key: 'lang', value: 'xx' }), store.data.lang === was); p.close(); return { pass: Object.values(r).every(Boolean), ...r };
