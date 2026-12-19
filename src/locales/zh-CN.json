@@ -202,6 +202,7 @@
     "network": "网络",
     "controlPanel": "控制面板",
     "autostart": "开机时启动",
+    "autostartD": "装好后缺省开着。在这里关掉，以后就不会再自动打开；卸载时启动项一并删掉。",
     "language": "语言",
     "failed": "操作失败",
     "showCards": "显示桌面卡片",

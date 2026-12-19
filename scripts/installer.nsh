@@ -26,6 +26,9 @@
 !macro customUnInstall
   !insertmacro dfgRestoreIcons
   ${ifNot} ${isUpdated}
+    ; 开机启动项：程序用 setLoginItemSettings 写的，值名是 AppUserModelID（即 appId）。升级时留着，免得用户开着的开机启动丢了
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${APP_ID}"
+    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run" "${APP_ID}"
     ; 程序缓存，不是用户数据：在线更新下载的安装包、Chromium 自己的缓存（GPU、Code Cache 等）。升级时不删：正在运行的安装程序就在前一个里面
     RMDir /r "$LOCALAPPDATA\deskforgeon-updater"
     RMDir /r "$APPDATA\${PRODUCT_NAME}"

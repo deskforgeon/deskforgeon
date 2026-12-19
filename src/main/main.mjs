@@ -9,7 +9,7 @@ import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES, FOLDER_LIMIT,
 import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
-import { migrate, VERSION, SYSINFO, UPDATE } from '../core/migrate.mjs';
+import { migrate, VERSION, SYSINFO, UPDATE, defaultAutostart } from '../core/migrate.mjs';
 import * as FXC from '../core/fx.mjs';
 import * as DT from '../core/dates.mjs';
 import * as HOL from '../core/holidays.mjs';
@@ -53,7 +53,7 @@ const idOf = (file) => crypto.createHash('sha1').update(file).digest('hex').slic
 
 const area = () => screen.getPrimaryDisplay().workArea;
 function defaults() {
-  const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, overrides: {}, groupOf: {},
+  const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, autostartInit: false, overrides: {}, groupOf: {},
     boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false })),
     weather: { show: true, cities: [], active: null }, notes: [{ id: 'n1', text: '', color: 0 }],
     clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] }, sysinfo: SYSINFO(), fx: FXC.FX(), dates: DT.DATES(), update: UPDATE() }; // 伦敦、纽约是按惯例放的，可删
@@ -383,6 +383,7 @@ app.whenReady().then(async () => {
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
   updateWeather(); timerWx = setInterval(() => updateWeather(), 30 * 60000);
   if (app.isPackaged) app.setAppUserModelId('com.deskforgeon.app'); // 通知要和开始菜单快捷方式同一个 AppUserModelID（electron-builder 用 appId）
+  if (app.isPackaged && !SELFTEST && defaultAutostart(S(), (on) => { app.setLoginItemSettings({ openAtLogin: on }); return app.getLoginItemSettings().openAtLogin === on; })) store.touch(); // 新装的缺省开机启动；启动项的名字是上面的 AppUserModelID，卸载程序按它删。自检不碰真的启动项
   checkDates(); setInterval(checkDates, 60000);
   if (!SELFTEST) { updateFx(); setInterval(() => updateFx(), 3 * 3600000); } // 自检里由 W22 用本地服务器来触发
   if (store.problem) openPanel('settings');

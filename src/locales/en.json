@@ -202,6 +202,7 @@
     "network": "Network",
     "controlPanel": "Control Panel",
     "autostart": "Start with Windows",
+    "autostartD": "On by default after you install. Turn it off here and it stays off; uninstalling removes the startup entry.",
     "language": "Language",
     "failed": "That did not work",
     "showCards": "Show desktop cards",

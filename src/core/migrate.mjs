@@ -1,7 +1,7 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 13;
+export const VERSION = 14;
 import { FX } from './fx.mjs';
 import { DATES } from './dates.mjs';
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
@@ -36,5 +36,12 @@ export function migrate(s, area) {
     const c = DATES(); for (const k of ['view', 'weekStart', 'holidays']) if (s.dates[k] === undefined) s.dates[k] = c[k]; s.version = 12;
   }
   if (s.version < 13) { for (const n of s.notes) { n.kind ??= 'text'; n.items ??= []; } s.version = 13; } // 0.7.0：便签可以是待办清单（用户 2026-12-19）；文件夹盒子是新的盒子种类，旧设置不用改
+  if (s.version < 14) { s.autostartInit ??= true; s.version = 14; } // 开机启动缺省开（用户 2026-12-19）只给新装的：已经在用的人，开着关着都照旧
   return s.version !== from;
+}
+/** 开机启动缺省开：新装的第一次启动时打开一次，之后只听用户的（关了就一直关着）。set 打开并返回实际是否开着；没开成下次启动再试 */
+export function defaultAutostart(s, set) {
+  if (s.autostartInit) return false;
+  if (set(true)) s.autostartInit = true;
+  return s.autostartInit === true;
 }
