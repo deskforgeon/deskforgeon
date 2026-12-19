@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import { BrowserWindow } from 'electron';
 import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
+import * as DT from '../core/dates.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
 export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
@@ -14,7 +15,7 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
   const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG());
   const dir = desktopDirs()[0]; const print = () => crypto.createHash('sha1').update(JSON.stringify(fs.readdirSync(dir).sort().map((n) => { const s = fs.statSync(path.join(dir, n)); return [n, s.size, s.mtimeMs]; }))).digest('hex'); const before = print();
   const count = (w) => js(w, 'document.querySelectorAll(".it").length'); const hwnds = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
-  await check('W1', '十张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 10) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
+  await check('W1', '十一张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 11) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
   await check('W2', '收纳盒：每个桌面项目恰好出现一次，图标取得到', async () => { const n = {}; let icons = 0; for (const b of store.data.boxes) { n[b.id] = await count(cards.get(b.id)); icons += await js(cards.get(b.id), '[...document.images].filter((i)=>i.naturalWidth>0).length'); } const total = Object.values(n).reduce((a, b) => a + b, 0); const shellN = Object.values(await Promise.all(store.data.boxes.map((b) => api.box({ id: b.id })))).flatMap((b) => b.items); const real = fs.readdirSync(dir).length; const extra = shellItems(win32.shellHidden, (x) => x.key).length; return { pass: total === real + extra && icons === total && shellN.length === total, n, real, shell: extra, icons }; });
   await check('W14', '卡片一样大、不重叠；盒子正好露出三排整图标，滚动后也是整排；标题占一行', async () => {
     const b = [...cards.values()].map((w) => w.getBounds()); const same = b.every((x) => Math.abs(x.width - b[0].width) <= 1 && Math.abs(x.height - b[0].height) <= 1); const overlap = b.some((p, i) => b.some((q, j) => i < j && p.x < q.x + q.width - 1 && q.x < p.x + p.width - 1 && p.y < q.y + q.height - 1 && q.y < p.y + p.height - 1));
@@ -222,15 +223,40 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
   await check('W23', '卡片回到别的窗口之下：点桌面再回到窗口后、窗口最小化再还原后，每张卡片下面都没有别人的可见窗口（真 Win+D 会动用户的整个桌面，不在自检里做）', async () => {
     const other = new BrowserWindow({ width: 900, height: 700, x: 40, y: 40, show: false, title: 'W23' }); other.show(); await sleep(500); const o = win32.hwndOf(other);
     const own = () => hwnds(); const high = () => [...cards].filter(([, w]) => !w.isDestroyed() && w.isVisible() && win32.visibleBelow(w, own()).length).map(([id]) => id);
-    const r = { start: high() }; if (r.start.length) r.startBelow = win32.visibleBelow(cards.get(r.start[0]), own()).slice(0, 12);
+    const r = { start: high() }; if (r.start.length) { r.startBelow = win32.visibleBelow(cards.get(r.start[0]), own()).slice(0, 12); const t0 = Date.now(); if (await until(() => !high().length, 4000)) { r.settledMs = Date.now() - t0; r.start = []; } } // 开头的状态承接前面各项：给 3 秒一次的全查留时间，超过 4 秒还在上面才算失败
     win32.foreground(win32.progman()); await sleep(600); win32.foreground(o); await sleep(1500); r.desktopClick = high();
     other.minimize(); await sleep(600); other.restore(); await sleep(1500); r.minRestore = high();
     other.destroy(); return { pass: !r.start.length && !r.desktopClick.length && !r.minRestore.length, ...r };
   });
+  await check('W24', '日子：在设置里用鼠标加一条农历中秋，存下来的是农历八月十五；列表按天数排，当天的高亮、提前期里的变色、过去的写「天前」、正计时写第几天；头部有今天的农历；当天和提前期各发一次通知，不重发；关掉通知后不发', async () => {
+    const w = cards.get('dates'), wc = w.webContents, r = {}, notes = []; hooks.notify = (n) => notes.push(n); const today = DT.localIso(), at = (k) => DT.isoOf(DT.dayNum(today) + k), [, tm, td] = today.split('-').map(Number);
+    const click = async (sel) => { const xy = await js(w, `(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return null; b.scrollIntoView({ block: 'nearest' }); const q = b.getBoundingClientRect(); return [Math.round(q.left + q.width / 2), Math.round(q.top + q.height / 2)]; })()`); if (!xy) return false;
+      wc.sendInputEvent({ type: 'mouseDown', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(60); wc.sendInputEvent({ type: 'mouseUp', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(400); return true; };
+    let step = 'start'; const setv = (sel, v, ev) => { step = sel; return js(w, `(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) throw new Error('missing ' + ${JSON.stringify(sel)}); e.value = ${JSON.stringify(String(v))}; e.dispatchEvent(new Event(${JSON.stringify(ev)}, { bubbles: true })); })()`).catch((x) => { throw new Error(`${sel}: ${x.message}`); }); };
+    try {
+      r.empty = await until(() => js(w, '!!document.querySelector(".dates .msg")'), 5000);
+      for (const it of [{ name: '假生日', kind: 'yearly', m: tm, d: td, y: 1990, lead: 3 }, { name: '快到了', kind: 'once', date: at(2), lead: 3 }, { name: '过去了', kind: 'once', date: at(-5) }, { name: '在一起', kind: 'since', date: at(-99) }, { name: '远着呢', kind: 'once', date: at(40), lead: 3 }]) await api.saveDate({ item: it });
+      r.notified = notes.map((n) => n.title).sort(); r.lunarHead = await until(() => js(w, 'document.querySelector(".dttop")?.innerText || ""'), 4000);
+      r.rows = await until(async () => { const x = await js(w, '[...document.querySelectorAll(".dtrow")].map((b) => b.className.replace("dtrow ", "") + "|" + b.innerText.replace(/\\n/g, " "))'); return x.length === 5 && x; }, 5000);
+      await click('.dates .head button[title]:not(.lock)'); r.flipped = await until(() => js(w, '!!document.querySelector(".dtform")'), 4000);
+      await setv('.dtform input[aria-label]', '中秋', 'input'); await setv('.dtform select', 'yearly', 'change'); await sleep(200);
+      await setv('.dtform .pickrow:nth-child(3) select', 'chinese', 'change'); await sleep(300); await setv('.dtform .pickrow:nth-child(4) select', '8', 'change'); await sleep(300); await setv('.dtform .pickrow:nth-child(5) select', '15', 'change');
+      r.lunarDays = await js(w, '[...document.querySelector(".dtform .pickrow:nth-child(5) select").options].length'); await shot(w, 'dates-settings'); await click('.dtform button[type=submit]');
+      const mid = store.data.dates.items.find((x) => x.name === '中秋'); r.saved = mid ? { cal: mid.cal, m: mid.m, d: mid.d } : null; await click('.dates .head .done');
+      r.after = await until(async () => { const x = await js(w, '[...document.querySelectorAll(".dtrow b:first-child")].map((b) => b.textContent)'); return x.includes('中秋') && x; }, 5000);
+      const before = notes.length; await api.set({ key: 'datesNotify', value: true }); r.noRepeat = notes.length === before;
+      await api.set({ key: 'datesNotify', value: false }); await api.saveDate({ item: { name: '关了不发', kind: 'once', date: today } }); r.offQuiet = notes.length === before; await api.set({ key: 'datesNotify', value: true }); r.onAgain = notes.length === before + 1 && notes[notes.length - 1].title === '关了不发';
+      const lunar = DT.toLunar(today); const zhM = '正月,二月,三月,四月,五月,六月,七月,八月,九月,十月,冬月,腊月'.split(',')[lunar.m - 1];
+      const rows = r.rows || [];
+      r.checks = { notified: JSON.stringify(r.notified) === JSON.stringify(['假生日', '快到了']), head: String(r.lunarHead).includes(zhM), order: rows[0]?.startsWith('today|假生日') && rows[1]?.startsWith('soon|快到了') && rows[2]?.startsWith('normal|远着呢') && rows[3]?.startsWith('since|在一起') && /100/.test(rows[3]) && rows[4]?.startsWith('past|过去了') && /5 天前/.test(rows[4]),
+        age: /满 36 年|满 37 年/.test(rows[0] || ''), form: !!r.flipped && r.lunarDays === 30 && r.saved?.cal === 'chinese' && r.saved?.m === 8 && r.saved?.d === 15, shown: !!r.after };
+      return { pass: !!r.empty && Object.values(r.checks).every(Boolean) && r.noRepeat && r.offQuiet && r.onAgain, ...r };
+    } catch (e) { return { pass: false, step, error: String(e), ...r }; } finally { hooks.notify = null; store.data.dates.items = []; store.data.dates.notify = true; store.data.dates.sent = {}; store.touch(); }
+  });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
-      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 10 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
+      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 11 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
       r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false; app.emit('before-quit'); r.quit = vis() === true;
     } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 7 && Object.values(r).every(Boolean), ...r }; });
   mem.byType = byType;

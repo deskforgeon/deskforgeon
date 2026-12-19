@@ -1,8 +1,9 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 10;
+export const VERSION = 11;
 import { FX } from './fx.mjs';
+import { DATES } from './dates.mjs';
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
 /** 更新：缺省自动（用户 2026-12-18）；bucket 是分批推送抽的号，只存在本机，不发给任何人 */
 export const UPDATE = () => ({ mode: 'auto', bucket: Math.floor(Math.random() * 100), last: null });
@@ -27,6 +28,9 @@ export function migrate(s, area) {
     for (const b of s.boxes) { if (b.category !== 'docs') continue; const had = b.groups.some((g) => g.id === 'markdown'); b.groups = b.groups.filter((g) => g.id !== 'markdown'); if (had && !b.groups.some((g) => g.id === 'text')) b.groups.push({ id: 'text', title: null });
       for (const id of ['ebook', 'docother']) if (!b.groups.some((g) => g.id === id)) b.groups.push({ id, title: null }); if (b.active === 'markdown') b.active = 'text'; }
     for (const [f, g] of Object.entries(s.groupOf || {})) if (g === 'markdown') s.groupOf[f] = 'text'; s.version = 10;
+  }
+  if (s.version < 11) { // 0.7.0：日子卡片（用户 2026-12-19）。放法同第 6 版
+    const c = DATES(); const copy = { ...s, boxes: s.boxes.map((b) => ({ ...b })), weather: s.weather && { ...s.weather }, clock: s.clock && { ...s.clock }, sysinfo: s.sysinfo && { ...s.sysinfo }, fx: s.fx && { ...s.fx }, notes: s.notes.map((n) => ({ ...n })), dates: c }; arrange(copy, area || { x: 0, y: 0, width: 1920, height: 1040 }); s.dates = c; s.version = 11;
   }
   return s.version !== from;
 }

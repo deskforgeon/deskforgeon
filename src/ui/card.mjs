@@ -3,6 +3,7 @@ import { tr, intlTag } from './i18n.mjs';
 import { clockAt, diffText } from './clock.mjs';
 import { places, sortable } from './places.mjs';
 import { sysCard } from './sysinfo.mjs';
+import { datesCard } from './dates.mjs';
 import { line as fxLine, digits, RANGES } from '../core/fx.mjs';
 const q = new URLSearchParams(location.search); const id = q.get('id'), kind = q.get('kind'); let lang = q.get('lang'); let t = tr(lang);
 const root = document.getElementById('root'); const btn = (label, sign, f) => el('button', { title: label, 'aria-label': label, onclick: f }, sign);
@@ -118,7 +119,9 @@ async function fxCard() {
     el('button', { class: 'attr', title: t('fxNote'), onclick: () => call('fxSource') }, t('fxAttr', { d: day(d.latest) }) + (d.pairs.some((p) => p.derived) ? ` · ${t('fxDerived')}` : ''))];
   shown(el('div', { class: 'card fx' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('fx')), ranges, btn(t('settings'), '⚙', () => flip(true))), el('div', { class: 'body' }, body), grip()));
 }
-const draw = { box, note, weather, clock, sysinfo: sys, fx: fxCard }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
+/** 日子：卡片本身在 ui/dates.mjs；editing 记着设置页里正在改哪一条、表单填到哪了（重画时不丢） */
+const editing = { id: null, form: null }; async function dates() { const my = ++turn; const d = await call('dates'); if (my !== turn) return; datesCard({ t, lang, d, setting, editing, flip, shown, btn, grip, redraw: dates }); }
+const draw = { box, note, weather, clock, sysinfo: sys, fx: fxCard, dates }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
 window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting, .held') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });
 call('cardLock', { id }).then((v) => { locked = !!v; draw(); });

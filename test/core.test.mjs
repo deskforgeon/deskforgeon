@@ -76,7 +76,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 10); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 11); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -181,7 +181,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 10);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 11);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -333,3 +333,37 @@ test('卸载：只删程序自己的数据目录（与 main.mjs 同名）；升�
   assert.ok(guarded.includes('StrCpy $R8 "$LOCALAPPDATA\\${PRODUCT_NAME} Data"')); assert.equal((body.match(/RMDir \/r "\$R8"/g) || []).length, 1); assert.ok(guarded.includes('RMDir /r "$R8"'), '删数据在「不是升级」里面');
   assert.ok(/MB_DEFBUTTON2[^\n]*IDNO dfgKeep/.test(guarded), '对话框缺省是「否」'); assert.ok(guarded.includes('"/DELETEDATA"'));
 });
+
+import * as DT from '../src/core/dates.mjs';
+test('日子：农历按香港天文台（ICU 在 2027、2030 年春节错一天）；闰月、小月三十按惯例', () => {
+  assert.deepEqual(DT.toLunar('2027-02-06'), { y: 2027, m: 1, d: 1, leap: false }); assert.deepEqual(DT.toLunar('2030-02-03'), { y: 2030, m: 1, d: 1, leap: false });
+  assert.deepEqual(DT.toLunar('2025-07-25'), { y: 2025, m: 6, d: 1, leap: true }); assert.deepEqual(DT.toLunar('2025-06-25'), { y: 2025, m: 6, d: 1, leap: false }); assert.deepEqual(DT.toLunar('2026-09-25'), { y: 2026, m: 8, d: 15, leap: false });
+  assert.equal(DT.lunarDate(2027, 1, 1), '2027-02-06'); assert.equal(DT.lunarDate(2025, 6, 1, true), '2025-07-25'); assert.equal(DT.lunarDate(2026, 6, 1, true), DT.lunarDate(2026, 6, 1, false)); // 2026 没有闰六月 → 普通六月
+  const L = (it, today) => DT.occurrence({ kind: 'yearly', cal: 'chinese', ...it }, today);
+  assert.equal(L({ m: 1, d: 1 }, '2026-12-19').date, '2027-02-06'); assert.equal(L({ m: 8, d: 15 }, '2026-09-25').days, 0);
+  assert.equal(L({ m: 6, d: 1, leap: true }, '2025-01-01').date, '2025-07-25'); const r = L({ m: 6, d: 1, leap: true }, '2026-01-01'); assert.deepEqual(DT.toLunar(r.date), { y: 2026, m: 6, d: 1, leap: false });
+  const small = DT.lunarMonths().find((x) => x.len === 29 && x.y === 2027); const thirty = L({ m: small.m, d: 30, leap: small.leap }, DT.isoOf(small.start)); assert.equal(thirty.date, DT.isoOf(small.start + 28)); // 小月没有三十 → 廿九
+  assert.equal(L({ m: 8, d: 15, y: 1990 }, '2026-01-01').n, 36); const rg = DT.lunarRange(); assert.ok(rg.from <= '1901-12-31' && rg.to >= '2100-01-01');
+});
+test('日子：公历每年、每月、倒计时、正计时；排序；年度进度', () => {
+  const O = DT.occurrence; assert.equal(O({ kind: 'yearly', m: 2, d: 29 }, '2027-01-01').date, '2027-02-28'); assert.equal(O({ kind: 'yearly', m: 2, d: 29 }, '2028-01-01').date, '2028-02-29');
+  assert.deepEqual(O({ kind: 'yearly', m: 12, d: 25, y: 2000 }, '2026-12-26'), { date: '2027-12-25', days: 364, n: 27 }); assert.equal(O({ kind: 'yearly', m: 12, d: 19 }, '2026-12-19').days, 0);
+  assert.equal(O({ kind: 'monthly', d: 31 }, '2027-02-01').date, '2027-02-28'); assert.equal(O({ kind: 'monthly', d: 31 }, '2027-04-05').date, '2027-04-30'); assert.equal(O({ kind: 'monthly', d: 31 }, '2027-01-31').days, 0); assert.equal(O({ kind: 'monthly', d: 5 }, '2026-12-19').date, '2027-01-05');
+  assert.deepEqual(O({ kind: 'since', date: '2026-12-10' }, '2026-12-19'), { date: '2026-12-10', days: -9, n: 10 }); assert.equal(O({ kind: 'once', date: '2026-12-01' }, '2026-12-19').days, -18);
+  const v = DT.view([{ id: 'a', name: '过了', kind: 'once', date: '2026-12-01' }, { id: 'b', name: '在一起', kind: 'since', date: '2025-01-01' }, { id: 'c', name: '远', kind: 'once', date: '2027-06-01' }, { id: 'd', name: '近', kind: 'yearly', m: 12, d: 21, lead: 3 }, { id: 'e', name: '今天', kind: 'yearly', m: 12, d: 19 }], '2026-12-19');
+  assert.deepEqual(v.map((r) => [r.id, r.state]), [['e', 'today'], ['d', 'soon'], ['c', 'normal'], ['b', 'since'], ['a', 'past']]);
+  assert.deepEqual(DT.yearProgress('2026-12-19'), { year: 2026, pct: 96 }); assert.deepEqual(DT.yearProgress('2026-01-01'), { year: 2026, pct: 0 });
+});
+test('日子：通知当天一次、进入提前期一次（错过提前那天开机补）；发过的不重发；过去了、关了的、正计时不发', () => {
+  const items = [{ id: 'a', name: 'A', kind: 'yearly', m: 12, d: 22, lead: 3 }, { id: 'b', name: 'B', kind: 'yearly', m: 12, d: 19, lead: 0 }, { id: 'c', name: 'C', kind: 'yearly', m: 12, d: 19, notify: false }, { id: 'd', name: 'D', kind: 'since', date: '2026-12-19' }, { id: 'e', name: 'E', kind: 'once', date: '2026-12-01' }, { id: 'f', name: 'F', kind: 'yearly', m: 12, d: 30, lead: 7 }];
+  const d1 = DT.due(items, '2026-12-19'); assert.deepEqual(d1.map((x) => [x.id, x.type]), [['a', 'lead'], ['b', 'today']]); const sent = Object.fromEntries(d1.map((x) => [x.key, '2026-12-19']));
+  assert.deepEqual(DT.due(items, '2026-12-19', sent), []); assert.deepEqual(DT.due(items, '2026-12-20', sent).map((x) => x.id), []); // 提前期里只发一次
+  assert.deepEqual(DT.due(items, '2026-12-22', sent).map((x) => [x.id, x.type]), [['a', 'today']]); assert.deepEqual(DT.due(items, '2026-12-23', sent).map((x) => [x.id, x.type]), [['f', 'lead']]); // f 的提前期从 23 日起
+});
+test('日子：检查界面送来的内容', () => {
+  const C = (x) => DT.clean(x, '2026-12-19'); assert.throws(() => C({ name: ' ', kind: 'once', date: '2027-01-01' })); assert.throws(() => C({ name: 'x', kind: 'weekly' })); assert.throws(() => C({ name: 'x', kind: 'yearly', m: 2, d: 30 }));
+  assert.equal(C({ name: 'x', kind: 'yearly', m: 2, d: 29 }).d, 29); assert.throws(() => C({ name: 'x', kind: 'yearly', m: 1, d: 1, y: 2030 })); assert.throws(() => C({ name: 'x', kind: 'once', date: '2027-02-30' }));
+  assert.deepEqual(C({ name: '中秋', kind: 'yearly', cal: 'chinese', m: '8', d: '15', y: '', lead: 3, junk: 1 }), { id: null, name: '中秋', kind: 'yearly', lead: 3, notify: true, cal: 'chinese', m: 8, d: 15, leap: false, y: null });
+  assert.equal(C({ name: 'x', kind: 'since', date: '2026-01-01', lead: 7 }).lead, 0);
+});
+test('migrate: 第 11 版加日子卡片，别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 11); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.notes[0].text, '留着'); });
