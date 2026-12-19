@@ -26,9 +26,10 @@ export function sortable(row, id, save, { hold = 0, axis = 'y' } = {}) {
   row.dataset.id = id;
   const before = (m, n) => { const b = n.getBoundingClientRect(); return axis === 'y' ? m.clientY < b.top + b.height / 2 : m.clientY < b.top || (m.clientY <= b.bottom && m.clientX < b.left + b.width / 2); };
   row.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0 || (!hold && e.target.closest('button'))) return; const box = row.parentElement, x0 = e.clientX, y0 = e.clientY, from = [...box.children].indexOf(row); let on = false, off = false, timer = 0;
-    try { box.setPointerCapture(e.pointerId); } catch { /* 合成的事件没有真指针 */ }
-    const start = () => { on = true; row.classList.add('moving'); box.classList.add('sorting'); };
+    if (e.button !== 0 || (!hold && e.target.closest('button'))) return; const box = row.parentElement, x0 = e.clientX, y0 = e.clientY, from = [...box.children].indexOf(row); let on = false, off = false, fin = false, timer = 0;
+    const grab = () => { try { box.setPointerCapture(e.pointerId); } catch { /* 合成的事件没有真指针 */ } };
+    if (!hold) grab(); // 要按住的，等真开始排序再捕获：捕获后松手的 click 落在 box 上，按钮（天气的城市标签）就点不动了
+    const start = () => { on = true; if (hold) grab(); row.classList.add('moving'); box.classList.add('sorting'); };
     if (hold) { timer = setTimeout(start, hold); box.classList.add('held'); } // 按住等待期间也不许重画（时钟整分钟会重画，按着的行会被换掉）
     const move = (m) => {
       if (off) return; const far = Math.hypot(m.clientX - x0, m.clientY - y0) >= 4;
@@ -36,10 +37,11 @@ export function sortable(row, id, save, { hold = 0, axis = 'y' } = {}) {
       const next = [...box.children].find((n) => n !== row && before(m, n));
       if (next) { if (row.nextElementSibling !== next) box.insertBefore(row, next); } else if (box.lastElementChild !== row) box.append(row);
     };
-    const end = (u) => { clearTimeout(timer); box.removeEventListener('pointermove', move); box.removeEventListener('pointerup', end); box.removeEventListener('pointercancel', end); row.classList.remove('moving'); box.classList.remove('sorting', 'held'); if (!on) { if (hold) dispatchEvent(new Event('sortend')); return; }
+    const end = (u) => { if (fin) return; fin = true; clearTimeout(timer); box.removeEventListener('pointermove', move); box.removeEventListener('pointerup', end); box.removeEventListener('pointercancel', end); row.classList.remove('moving'); box.classList.remove('sorting', 'held'); if (!on) { if (hold) dispatchEvent(new Event('sortend')); return; }
       const eat = (c) => { c.stopPropagation(); c.preventDefault(); }; addEventListener('click', eat, true); setTimeout(() => { removeEventListener('click', eat, true); dispatchEvent(new Event('sortend')); }, 0); // 只吞松手这一下的点击
       const to = [...box.children].indexOf(row); if (u.type === 'pointercancel' || to === from) { const rest = [...box.children].filter((n) => n !== row); box.insertBefore(row, rest[from] || null); return; } save(to); };
     box.addEventListener('pointermove', move); box.addEventListener('pointerup', end); box.addEventListener('pointercancel', end);
+    if (hold) box.addEventListener('pointerleave', (l) => { if (!on) end(l); }, { once: true }); // 没捕获时移出去松手，box 收不到 pointerup
   });
   return row;
 }
