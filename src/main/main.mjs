@@ -16,7 +16,7 @@ import * as HOL from '../core/holidays.mjs';
 import * as NOTES from '../core/notes.mjs';
 import { updater, spawnInstaller } from './updater.mjs';
 import { KEYS } from '../core/update-keys.mjs';
-import { SOURCES } from '../core/update-sources.mjs';
+import { sourcesFor } from '../core/update-sources.mjs';
 import { sysinfo } from './sysinfo.mjs';
 import { tidyNames, validTz, zoneName, CITIES } from '../ui/clock.mjs';
 import { selftestAllowed, SANDBOX_KEY } from '../core/selftest-guard.mjs';
@@ -121,8 +121,8 @@ function syncCards() {
 const sys = sysinfo({ settings: () => S().sysinfo, onView: (data) => { const w = cards.get('sysinfo'); if (w && !w.isDestroyed()) w.webContents.send('push', { type: 'sysinfo', data }); } });
 /** 在线更新：经 Electron 的网络栈（走系统代理）。清单最大 64 KB */
 const httpText = async (url) => { const r = await net.fetch(url, { signal: AbortSignal.timeout(20000), cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); const x = await r.text(); if (x.length > 65536) throw new Error('TOO_BIG'); return x; };
-const httpStream = async (url) => { const r = await net.fetch(url, { signal: AbortSignal.timeout(3600000), cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return { body: r.body }; };
-let updStatus = null; const upd = updater({ current: app.getVersion(), settings: () => S().update, save: () => store.touch(), fetchText: httpText, openStream: httpStream, sources: () => SOURCES, keys: () => KEYS, spawnInstaller, quit: () => app.quit(),
+const httpStream = async (url, { signal } = {}) => { const r = await net.fetch(url, { signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3600000)]) : AbortSignal.timeout(3600000), cache: 'no-store' }); if (!r.ok) throw new Error(`HTTP ${r.status}`); return { body: r.body }; };
+let updStatus = null; const upd = updater({ current: app.getVersion(), settings: () => S().update, save: () => store.touch(), fetchText: httpText, openStream: httpStream, sources: () => sourcesFor(dCountry()), keys: () => KEYS, spawnInstaller, quit: () => app.quit(),
   cacheDir: () => path.join(process.env.LOCALAPPDATA || app.getPath('temp'), 'deskforgeon-updater'), // 程序缓存，不是用户数据；卸载时删（scripts/installer.nsh）
   notify: (v) => { push({ type: 'update', view: v }); if (v.status !== updStatus) { updStatus = v.status; buildTray(); } } });
 const push = (msg) => { for (const w of [...cards.values(), panel]) if (w && !w.isDestroyed()) w.webContents.send('push', msg); };
@@ -388,5 +388,5 @@ app.whenReady().then(async () => {
   if (store.problem) openPanel('settings');
   if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
   if (SHOTS) (await import('./shots.mjs')).run({ app, api, cards, store, win32, lang: arg('--shots'), out: path.resolve(arg('--out') || dataDir) }); // README 截图，假桌面上
-  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, unbury, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

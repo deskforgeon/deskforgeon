@@ -6,6 +6,10 @@ Free desktop tools for Windows: desktop boxes that tidy your icons, weather, wor
 
 ![Deskforgeon cards on a Windows desktop: weather, apps, exchange rates, world clock, documents, system monitor, a note, folders and pictures](screenshot.en.png)
 
+## Download
+
+Windows 10 and 11 (64-bit). Get the installer from [GitHub Releases](https://github.com/deskforgeon/deskforgeon/releases). Once installed, it updates itself.
+
 ## What it does
 
 - **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Text, E-books, Other, or your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit. A desktop view of a folder shows any other folder (for example one on drive D) on the desktop, with its files left where they are.

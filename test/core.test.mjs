@@ -284,9 +284,19 @@ test('update: signed manifest, highest verified source, verified download, cache
   assert.deepEqual(fs.readdirSync(dir), []); // 半截的删了
   const got = await U.download(m, [src('evil'), src('ok')], { dir, openStream }); assert.ok(fs.readFileSync(got).equals(bin)); assert.ok(await U.verifyFile(got, m));
   assert.equal(await U.download(m, [], { dir, openStream }), got); // 已经下好的不再下
+  // 卡住、太慢也换来源；最后一个来源慢也让它下完；中止时停掉那个连接
+  { const d2 = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-upd-')); const pace = { stallMs: 80, slowAfterMs: 150, minBps: bin.length * 4 }; const aborted = [];
+    const slow = (u, signal, gap, hang) => (signal.addEventListener('abort', () => aborted.push(u.split('/')[0])), { body: (async function* () { for (let i = 0; i < bin.length; i += 1000) { if (hang && i > 0) await new Promise((ok) => signal.addEventListener('abort', ok)); else await new Promise((ok) => setTimeout(ok, gap)); if (signal.aborted) return; yield bin.subarray(i, i + 1000); } })() });
+    const os2 = async (u, { signal }) => (u.startsWith('hang') ? slow(u, signal, 0, true) : u.startsWith('crawl') ? slow(u, signal, 60) : u.startsWith('quick') ? slow(u, signal, 0) : Promise.reject(new Error('HTTP 404')));
+    const s2 = (name) => ({ name, manifest: name, file: (v, f) => `${name}/${v}/${f}` });
+    await assert.rejects(U.download(m, [s2('hang'), s2('crawl'), s2('nope')], { dir: d2, openStream: os2, pace }), (e) => e.errors.hang === 'STALLED' && e.errors.crawl === 'TOO_SLOW' && e.errors.nope === 'HTTP 404');
+    assert.deepEqual([...new Set(aborted)].sort(), ['crawl', 'hang']); assert.deepEqual(fs.readdirSync(d2), []);
+    const ok2 = await U.download(m, [s2('hang'), s2('quick')], { dir: d2, openStream: os2, pace }); assert.ok(fs.readFileSync(ok2).equals(bin));
+    fs.rmSync(ok2); const last = await U.download(m, [s2('crawl')], { dir: d2, openStream: os2, pace: { ...pace, stallMs: 5000 } }); assert.ok(fs.readFileSync(last).equals(bin)); } // 只剩它就慢慢下
   for (const n of ['Deskforgeon-Setup-0.4.0.exe', 'Deskforgeon-Setup-0.5.0.exe', 'Deskforgeon-Setup-0.6.0.exe.part', 'other.txt']) fs.writeFileSync(path.join(dir, n), 'x');
   await U.pruneOld(dir, '0.5.0'); assert.deepEqual(fs.readdirSync(dir).sort(), ['Deskforgeon-Setup-0.9.0.exe', 'other.txt']);
-  const { KEYS } = await import('../src/core/update-keys.mjs'); const { SOURCES } = await import('../src/core/update-sources.mjs');
+  const { KEYS } = await import('../src/core/update-keys.mjs'); const { SOURCES, sourcesFor } = await import('../src/core/update-sources.mjs');
+  assert.deepEqual(sourcesFor('CN').map((x) => x.name), ['cnb', 'github']); assert.deepEqual(sourcesFor('IT').map((x) => x.name), ['github', 'cnb']); assert.deepEqual(sourcesFor('').map((x) => x.name), ['github', 'cnb']);
   assert.ok(Object.keys(KEYS).length >= 1); assert.ok(SOURCES.length >= 1 && SOURCES.every((s) => s.manifest.startsWith('https://') && s.file('1.2.3', 'Deskforgeon-Setup-1.2.3.exe').startsWith('https://')));
 });
 

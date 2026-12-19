@@ -8,7 +8,7 @@ import { shellItems } from '../core/desktop.mjs';
 import * as DT from '../core/dates.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ upd, sys, hooks, gate, unbury, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
@@ -342,6 +342,12 @@ export async function run({ upd, sys, hooks, gate, unbury, applyIcons, app, api,
     const r = { startUnder: win32.underDesktop(hw()).length, startTop: live().filter((w) => win32.isTopmost(w)).length }; for (const w of live()) win32.sendToBottom(w); await sleep(300);
     r.under = win32.underDesktop(hw()).length; r.top = live().filter((w) => win32.isTopmost(w)).length; r.below = live().map((w) => win32.visibleBelow(w, own())).flat().slice(0, 5); r.lifted = unbury();
     return { pass: r.startUnder === 0 && r.startTop === 0 && r.under === 0 && r.top === 0 && !r.below.length && r.lifted === 0, ...r };
+  });
+  await check('W30', '更新来源：中国大陆先试 CNB、别处先试 GitHub；用程序自己的联网代码（会跟跳转）真去两处取清单、用程序里的公钥验签，每处要么验过、要么给出原因（断网不算失败，结果记下）', async () => {
+    const U = await import('../core/update.mjs'); const r = { cn: sourcesFor('CN').map((x) => x.name).join(), it: sourcesFor('IT').map((x) => x.name).join(), got: {} };
+    for (const s of sourcesFor('CN')) { try { const m = U.verifyManifest(await httpText(s.manifest), KEYS); r.got[s.name] = m.version; } catch (e) { r.got[s.name] = 'ERR ' + String(e.message || e).slice(0, 80); } }
+    const ok = Object.values(r.got).every((v) => /^\d+\.\d+\.\d+/.test(v) || /^ERR .+/.test(v)) && !Object.values(r.got).some((v) => /BAD_|UNKNOWN_KEY|TOO_BIG/.test(v));
+    return { pass: r.cn === 'cnb,github' && r.it === 'github,cnb' && ok, ...r };
   });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {

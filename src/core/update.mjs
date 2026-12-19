@@ -48,17 +48,24 @@ export async function checkSources(sources, { fetchText, keys }) {
 }
 
 /** 下载到 dir/文件名：先写 .part，边写边算哈希；超过清单里的大小就停；大小、哈希都对才改名。来源一个不行换下一个。
- * openStream(url) → { body: AsyncIterable<Uint8Array> }（不是 2xx 要抛）；onProgress(已下, 总数) */
-export async function download(m, from, { dir, openStream, onProgress = () => {} }) {
+ * openStream(url, { signal }) → { body: AsyncIterable<Uint8Array> }（不是 2xx 要抛）；onProgress(已下, 总数)
+ * 下得卡住、太慢也换（2026-12-19：国内连 GitHub 常常不报错、只是极慢）：stallMs 内一点数据都没来算 STALLED；
+ * 过了 slowAfterMs 平均速度还低于 minBps 算 TOO_SLOW。TOO_SLOW 只在后面还有来源时才判，最后一个来源慢也让它下完 */
+export const PACE = { stallMs: 30000, slowAfterMs: 60000, minBps: 50000 };
+export async function download(m, from, { dir, openStream, onProgress = () => {}, pace = PACE, now = Date.now }) {
   await fs.promises.mkdir(dir, { recursive: true }); const dest = path.join(dir, m.file), part = `${dest}.part`; const errors = {};
   if (await verifyFile(dest, m)) return dest; // 上次已经下好
-  for (const s of from) {
-    let f; try {
-      f = await fs.promises.open(part, 'w'); const h = crypto.createHash('sha512'); let n = 0; const r = await openStream(s.file(m.version, m.file));
-      for await (const chunk of r.body) { n += chunk.length; if (n > m.size) throw new Error('TOO_BIG'); h.update(chunk); await f.write(chunk); onProgress(n, m.size); }
+  for (const [k, s] of from.entries()) {
+    let f, timer; const ac = new AbortController(); const last = k === from.length - 1;
+    try {
+      f = await fs.promises.open(part, 'w'); const h = crypto.createHash('sha512'); let n = 0; const t0 = now(); let seen = t0;
+      const watch = new Promise((_, no) => { timer = setInterval(() => { const t = now(); const why = t - seen > pace.stallMs ? 'STALLED' : !last && t - t0 > pace.slowAfterMs && (n * 1000) / (t - t0) < pace.minBps ? 'TOO_SLOW' : null; if (why) { const e = new Error(why); ac.abort(e); no(e); } }, Math.min(1000, pace.stallMs / 4)); });
+      watch.catch(() => {}); const r = await Promise.race([openStream(s.file(m.version, m.file), { signal: ac.signal }), watch]); const it = r.body[Symbol.asyncIterator]();
+      for (;;) { const { value: chunk, done } = await Promise.race([it.next(), watch]); if (done) break; seen = now(); n += chunk.length; if (n > m.size) throw new Error('TOO_BIG'); h.update(chunk); await f.write(chunk); onProgress(n, m.size); }
       await f.close(); f = null; if (n !== m.size) throw new Error('SIZE_MISMATCH'); if (h.digest('base64') !== m.sha512) throw new Error('HASH_MISMATCH');
       await fs.promises.rename(part, dest); return dest;
-    } catch (e) { errors[s.name] = String(e.message || e).slice(0, 200); try { await f?.close(); } catch { /* 已关 */ } await fs.promises.rm(part, { force: true }); }
+    } catch (e) { errors[s.name] = String(e.message || e).slice(0, 200); ac.abort(); try { await f?.close(); } catch { /* 已关 */ } await fs.promises.rm(part, { force: true }); }
+    finally { clearInterval(timer); }
   }
   throw Object.assign(new Error('DOWNLOAD_FAILED'), { errors });
 }
