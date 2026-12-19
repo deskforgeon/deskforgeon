@@ -11,7 +11,9 @@ const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) {
 export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
-  const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
+  // 每项限时 3 分钟（2026-12-19：W31 卡住，整个自检挂了 15 分钟也看不出是哪项）；开始一项就记进 progress.txt
+  const check = async (id, name, f) => { let r, t; fs.appendFileSync(path.join(out, 'progress.txt'), `${new Date().toISOString()} ${id}\n`);
+    try { r = await Promise.race([f(), new Promise((_, no) => { t = setTimeout(() => no(new Error('CHECK_TIMEOUT 180s')), 180000); })]); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } finally { clearTimeout(t); } results.push({ id, name, ...r, pass: !!r.pass }); };
   const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => { for (let k = 0; k < 3; k++) { try { fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG()); return; } catch { await sleep(500); } } }; /* 截图只是留证据：Windows 偶尔报 UnknownVizError，重试三次，还不行就不截，不算这项失败 */
   const dir = desktopDirs()[0]; const print = () => crypto.createHash('sha1').update(JSON.stringify(fs.readdirSync(dir).sort().map((n) => { const s = fs.statSync(path.join(dir, n)); return [n, s.size, s.mtimeMs]; }))).digest('hex'); const before = print();
   const count = (w) => js(w, 'document.querySelectorAll(".it").length'); const hwnds = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
@@ -348,6 +350,16 @@ export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor,
     for (const s of sourcesFor('CN')) { try { const m = U.verifyManifest(await httpText(s.manifest), KEYS); r.got[s.name] = m.version; } catch (e) { r.got[s.name] = 'ERR ' + String(e.message || e).slice(0, 80); } }
     const ok = Object.values(r.got).every((v) => /^\d+\.\d+\.\d+/.test(v) || /^ERR .+/.test(v)) && !Object.values(r.got).some((v) => /BAD_|UNKNOWN_KEY|TOO_BIG/.test(v));
     return { pass: r.cn === 'cnb,github' && r.it === 'github,cnb' && ok, ...r };
+  });
+  await check('W31', '内存（2026-12-19 用户嫌大）：图标进程空闲 20 秒后退出、要图标时再起；11 张卡片全开时主进程私有内存 < 115 MB（改之前 126，改后约 96）；记下每类进程的占用', async () => {
+    const I = await import('./icons.mjs'); const MB = (b) => Math.round(b / 1048576);
+    const snap = () => { const u = process.memoryUsage(); const by = {}; for (const p of app.getAppMetrics()) by[p.type] = (by[p.type] || 0) + Math.round((p.memory.privateBytes || 0) / 1024); return { rss: MB(u.rss), heap: MB(u.heapUsed), external: MB(u.external), buffers: MB(u.arrayBuffers), privateMB: by, iconWorker: I.iconWorkerAlive() }; };
+    const r = { cards: cards.size }; r.before = snap(); await until(() => !I.iconWorkerAlive(), 30000); await sleep(1500); r.idle = snap();
+    // 每张卡片的代价：关掉全部卡片量一次，再只开 1、3 张量（窗口本身在主进程、GPU 进程里的开销，不是我们的 JS）
+    const was = store.data.cardsVisible; const keep = { ...Object.fromEntries(['weather', 'clock', 'fx', 'sysinfo', 'dates'].map((k) => [k, store.data[k]?.show])) };
+    store.data.cardsVisible = false; syncCards(); await sleep(4000); r.none = snap(); store.data.cardsVisible = was; syncCards(); await until(() => [...cards.values()].every((w) => !w.isDestroyed() && w.isVisible()), 15000); await sleep(4000); r.all = { ...snap(), cards: cards.size }; r.rendererHeapMB = Math.round((await js(cards.get('clock'), 'performance.memory?.usedJSHeapSize || 0')) / 1048576); r.utility = app.getAppMetrics().filter((p) => p.type === 'Utility').map((p) => `${p.serviceName || p.name || '?'}:${Math.round(p.memory.privateBytes / 1024)}`);
+    const t0 = Date.now(); r.restart = await I.shellName(desktopDirs()[0]).then((n) => !!n && I.iconWorkerAlive(), (e) => 'ERR ' + e.message); r.restartMs = Date.now() - t0;
+    return { pass: r.idle.iconWorker === false && r.restart === true && r.all.privateMB.Browser < 115, ...r };
   });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {

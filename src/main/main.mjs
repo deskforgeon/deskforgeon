@@ -388,5 +388,5 @@ app.whenReady().then(async () => {
   if (store.problem) openPanel('settings');
   if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
   if (SHOTS) (await import('./shots.mjs')).run({ app, api, cards, store, win32, lang: arg('--shots'), out: path.resolve(arg('--out') || dataDir) }); // README 截图，假桌面上
-  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  else if (SELFTEST) /* 自检模块加载失败（语法错等）要响：写出原因、退出码 3，不能挂着等 */ (await import('./selftest.mjs').catch((e) => { try { fs.mkdirSync(path.resolve(arg('--out') || dataDir), { recursive: true }); fs.writeFileSync(path.join(path.resolve(arg('--out') || dataDir), 'selftest-load-error.txt'), String(e?.stack || e)); } catch { /* 写不了也照样退出 */ } console.error(e); app.exit(3); return new Promise(() => {}); })).run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

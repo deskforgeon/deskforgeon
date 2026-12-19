@@ -1,6 +1,6 @@
 // 单独线程：向 Windows 外壳要图标和名字。用 IShellItemImageFactory，和资源管理器同一个来源，快捷方式、文件夹、自带图标都对。
 // （Electron 的 app.getFileIcon 按扩展名归类，所有 .lnk 共用一个图标，2026-12-17 用户发现）
-import { parentPort } from 'node:worker_threads';
+import { port as parentPort } from './port.mjs';
 import koffi from 'koffi';
 const ole = koffi.load('ole32.dll'), sh = koffi.load('shell32.dll'), gdi = koffi.load('gdi32.dll'), u = koffi.load('user32.dll');
 const SIZE = koffi.struct('DFG_SIZE', { cx: 'int', cy: 'int' });
