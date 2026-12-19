@@ -4,9 +4,11 @@ English · [简体中文](README.zh-CN.md)
 
 Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, exchange rates, system monitor, notes, disk cleanup and privacy cleanup. No ads, no pop-ups, no account.
 
+![Deskforgeon cards on a Windows desktop: weather, apps, exchange rates, world clock, documents, system monitor, a note, folders and pictures](screenshot.en.png)
+
 ## What it does
 
-- **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Markdown, your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
+- **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Text, E-books, Other, or your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
 - **Weather** for several cities, and a **world clock**.
 - **Exchange rates** – ECB daily reference rates (USD/CNY and EUR/CNY by default; add your own pairs) with 7-day, 30-day, 6-month and 1-year trends. Reference rates, not live quotes.
 - **Updates** – downloaded in the background and installed when you quit (you can switch to “ask me first” or turn automatic checks off). Every update manifest is signed with our own key and checked before anything is downloaded; the installer must match the signed size and SHA-512.

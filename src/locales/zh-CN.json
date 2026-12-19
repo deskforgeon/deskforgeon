@@ -227,6 +227,7 @@
     "fxChgD": "比上一次欧洲央行报价",
     "fxFail": "取不到汇率",
     "fxStale": "更新失败，显示的是 {d} 的汇率",
+    "wxAttr": "天气数据来自 Open-Meteo.com（CC BY 4.0）",
     "fxAttr": "欧洲央行参考汇率 · {d} · 仅供参考",
     "fxDerived": "含换算",
     "ebook": "电子书",

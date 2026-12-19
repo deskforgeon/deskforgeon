@@ -32,6 +32,7 @@ import { shellName, shellImage } from './icons.mjs';
 const HERE = path.dirname(fileURLToPath(import.meta.url)); const UI = path.join(HERE, '..', 'ui');
 const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
 const SELFTEST = process.argv.includes('--selftest');
+const SHOTS = SELFTEST && process.argv.includes('--shots'); // README 截图：此电脑、回收站的名字是 Windows 按系统语言给的，英文图里会混进中文，不放
 if (SELFTEST && !selftestAllowed(process.argv)) { console.error('--selftest only runs in generated folders: use `npm run selftest` (scripts/selftest.mjs).'); process.exit(2); }
 if (!process.argv.includes('--gpu')) app.disableHardwareAcceleration(); // 卡片几乎不动，省掉显卡进程的内存
 // 用户数据放自己的目录，不和 Electron 的缓存、安装目录混（ADR 0005）
@@ -132,7 +133,7 @@ function iconOf(it) {
 let lateT; const within = (ps, ms) => Promise.race([Promise.all(ps), new Promise((r) => setTimeout(r, ms))]);
 const shellNames = new Map(); const loadShellNames = () => within(SHELL_ITEMS.map((s) => shellName(`::${s.clsid}`).then((n) => shellNames.set(s.key, n), () => {})), 3000); // 取不到用自带的名字
 function readDesktop() {
-  const { items, problems } = listDesktop(desktopDirs()); items.unshift(...shellItems(win32.shellHidden, (s) => shellNames.get(s.key) || t(s.key))); for (const it of items) it.id = idOf(it.file);
+  const { items, problems } = listDesktop(desktopDirs()); if (!SHOTS) items.unshift(...shellItems(win32.shellHidden, (s) => shellNames.get(s.key) || t(s.key))); for (const it of items) it.id = idOf(it.file);
   const now = new Set(items.map((i) => i.file)); for (const k of iconCache.keys()) if (!now.has(k) || k.startsWith('::')) iconCache.delete(k); // 回收站的图标会随空、满变化
   itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); applyIcons();
 }
@@ -329,5 +330,6 @@ app.whenReady().then(async () => {
   if (!SELFTEST) { updateFx(); setInterval(() => updateFx(), 3 * 3600000); } // 自检里由 W22 用本地服务器来触发
   if (store.problem) openPanel('settings');
   if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
-  if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  if (SHOTS) (await import('./shots.mjs')).run({ app, api, cards, store, win32, lang: arg('--shots'), out: path.resolve(arg('--out') || dataDir) }); // README 截图，假桌面上
+  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

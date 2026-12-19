@@ -227,6 +227,7 @@
     "fxChgD": "Change since the previous ECB rate",
     "fxFail": "Couldn't get exchange rates",
     "fxStale": "Update failed: showing the rates of {d}",
+    "wxAttr": "Weather data by Open-Meteo.com (CC BY 4.0)",
     "fxAttr": "ECB reference rates · {d} · for information only",
     "fxDerived": "cross rates calculated",
     "ebook": "E-books",

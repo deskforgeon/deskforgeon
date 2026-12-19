@@ -69,7 +69,7 @@ async function weather() {
   if (!d.city) body = [el('div', { class: 'msg' }, el('button', { class: 'act', onclick: () => flip(true) }, t('setCity')))];
   else if (!x) body = [el('div', { class: 'msg' }, d.error ? [el('div', { role: 'alert' }, t('wxFail')), el('br'), el('button', { class: 'act', onclick: () => call('retryWeather') }, t('retry'))] : '…')];
   else body = [d.error ? el('div', { class: 'stale', role: 'alert' }, t('stale', { t: time(x.at) })) : null, el('div', { class: 'now' }, wxIcon(x.kind, t(x.kind)), el('b', {}, `${Math.round(x.temp)}°`), el('div', {}, t(x.kind), el('small', {}, `${t('humidity')} ${x.humidity}% · ${t('wind')} ${Math.round(x.wind)} km/h`))),
-    el('div', { class: 'days' }, x.days.map((y, i) => el('div', {}, el('i', {}, i ? new Date(y.date + 'T12:00').toLocaleDateString(intlTag(lang), { weekday: 'short' }) : t('today')), wxIcon(y.kind, t(y.kind)), `${Math.round(y.max)}° `, el('i', {}, `${Math.round(y.min)}°`)))), el('button', { class: 'attr', onclick: () => call('attribution') }, d.attribution)];
+    el('div', { class: 'days' }, x.days.map((y, i) => el('div', {}, el('i', {}, i ? new Date(y.date + 'T12:00').toLocaleDateString(intlTag(lang), { weekday: 'short' }) : t('today')), wxIcon(y.kind, t(y.kind)), `${Math.round(y.max)}° `, el('i', {}, `${Math.round(y.min)}°`)))), el('button', { class: 'attr', onclick: () => call('attribution') }, t('wxAttr'))];
   shown(el('div', { class: 'card wx' }, head, el('div', { class: 'body' }, body), grip()));
 }
 let clockT;
