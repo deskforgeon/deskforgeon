@@ -10,3 +10,4 @@ h2{font-size:15px;margin:26px 0 4px}
 
 /* 更新 */
 #update .btns{display:flex;gap:6px;flex:none}#update small{display:block}#update .notes{white-space:pre-line;margin-top:2px}#update .bad{display:block;margin-top:2px}
+.about p{margin:4px 0 8px;line-height:1.55}.about h2{margin-top:18px}.lnk{background:none;border:0;padding:0;color:var(--teal);text-decoration:underline;cursor:pointer;font:inherit}.about .path{font-family:Consolas,monospace;font-size:12px;color:var(--dim);user-select:text;word-break:break-all}

@@ -10,7 +10,7 @@ const mark = (s) => `${s.isDirectory() ? 'd' : 'f'}:${s.size}:${s.mtimeMs}`;
 const within = (dir, file) => { const r = path.relative(dir, file); return !!r && !r.startsWith('..') && !path.isAbsolute(r) && !r.includes(path.sep); };
 
 /**
- * items：[{ file, name, shell? }]；own：自己的桌面目录；confirm(names) → true/false；trash(file) 移到回收站（失败就抛）
+ * items：[{ file, name, shell? }]；own：自己的桌面目录，或 (item) => 这一项该在的目录（文件夹盒子的项目在它的文件夹里）；confirm(names) → true/false；trash(file) 移到回收站（失败就抛）
  * 返回 { cancelled } 或 { asked, deleted, skipped: { 原因: 个数 } }
  */
 export async function trashItems(items, { own, confirm, trash, journalFile, now = () => new Date() }) {
@@ -19,7 +19,7 @@ export async function trashItems(items, { own, confirm, trash, journalFile, now 
   const picked = [];
   for (const it of items) {
     if (it.shell) { skip('SHELL'); continue; }
-    if (!within(own, it.file)) { skip('NOT_OWN'); continue; }
+    const dir = typeof own === 'function' ? own(it) : own; if (!dir || !within(dir, it.file)) { skip('NOT_OWN'); continue; }
     const m = await lstat(it.file); if (!m) { skip('GONE'); continue; }
     picked.push({ ...it, m });
   }

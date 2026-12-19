@@ -1,7 +1,7 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 12;
+export const VERSION = 13;
 import { FX } from './fx.mjs';
 import { DATES } from './dates.mjs';
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
@@ -35,5 +35,6 @@ export function migrate(s, area) {
   if (s.version < 12) { // 0.7.0：日子卡片加周、月视图，节假日，一周从哪天起（用户 2026-12-19）
     const c = DATES(); for (const k of ['view', 'weekStart', 'holidays']) if (s.dates[k] === undefined) s.dates[k] = c[k]; s.version = 12;
   }
+  if (s.version < 13) { for (const n of s.notes) { n.kind ??= 'text'; n.items ??= []; } s.version = 13; } // 0.7.0：便签可以是待办清单（用户 2026-12-19）；文件夹盒子是新的盒子种类，旧设置不用改
   return s.version !== from;
 }

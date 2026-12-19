@@ -14,12 +14,12 @@ export function categoryOf(name, isDir) {
   return Object.keys(EXT).find((k) => EXT[k].includes(e)) || 'other';
 }
 
-/** 列出桌面项目。读不了的目录要报出来，不当成空桌面。 */
-export function listDesktop(dirs) {
-  const items = [], problems = [];
+/** 列出桌面项目。读不了的目录要报出来，不当成空桌面。limit：最多列几个（文件夹盒子用；桌面不限） */
+export function listDesktop(dirs, { limit = Infinity } = {}) {
+  const items = [], problems = []; let more = 0;
   for (const dir of dirs) {
     let es; try { es = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { problems.push({ dir, code: e.code || 'READ_FAILED' }); continue; }
-    for (const e of es) {
+    for (const e of es) { if (items.length >= limit) { more++; continue; }
       if (e.name.toLowerCase() === 'desktop.ini' || e.name.startsWith('.') || e.name.startsWith('~$')) continue;
       const file = path.join(dir, e.name); let isDir = e.isDirectory();
       if (e.isSymbolicLink()) { try { isDir = fs.statSync(file).isDirectory(); } catch { /* 断了的链接按文件显示 */ } }
@@ -28,7 +28,16 @@ export function listDesktop(dirs) {
     }
   }
   items.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-  return { items, problems };
+  return { items, problems, more };
+}
+
+/** 文件夹盒子（用户 2026-12-19）：把任意一个文件夹显示成一个盒子，文件留在原处。只列第一层，最多这么多个 */
+export const FOLDER_LIMIT = 1000;
+/** 能不能拿这个文件夹做盒子：要是存在的目录；不能是桌面本身（桌面已经在别的盒子里）；同一个文件夹不建两个盒子 */
+export function folderProblem(dir, { desktops, boxes }) {
+  const norm = (p) => path.resolve(p).replace(/[\\/]+$/, '').toLowerCase(); if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'BAD';
+  try { if (!fs.statSync(dir).isDirectory()) return 'NOT_DIR'; } catch { return 'MISSING'; }
+  if (desktops.some((d) => norm(d) === norm(dir))) return 'DESKTOP'; if (boxes.some((b) => b.folder && norm(b.folder) === norm(dir))) return 'DUP'; return null;
 }
 
 /** 桌面上不是文件的图标。隐藏系统图标后它们也要能从盒子里打开。def：Windows 缺省是否显示 */
@@ -44,11 +53,12 @@ export function shellItems(hiddenFlag, nameOf) {
   return SHELL_ITEMS.filter((s) => { const v = hiddenFlag(s.clsid); return v === null ? s.def : v === 0; }).map((s) => ({ file: `::${s.clsid}`, name: nameOf(s), isDir: false, category: 'apps', shell: true }));
 }
 
-/** 用户指定过的优先；指定的盒子已删掉就回到自动分类；该类的盒子也没有就进「其他」 */
-export function assign(items, boxes, overrides) {
-  const out = Object.fromEntries(boxes.map((b) => [b.id, []]));
+/** 用户指定过的优先；指定的盒子已删掉就回到自动分类；该类的盒子也没有就进「其他」。文件夹盒子里的项目（it.box）只在自己的盒子里，桌面上的也不进文件夹盒子 */
+export function assign(items, all, overrides) {
+  const out = Object.fromEntries(all.map((b) => [b.id, []])); const boxes = all.filter((b) => b.category !== 'folder');
   const fallback = boxes.find((b) => b.category === 'other') || boxes[0];
   for (const it of items) {
+    if (it.box) { if (out[it.box]) out[it.box].push(it); continue; }
     const chosen = overrides[it.file];
     const box = (chosen && boxes.find((b) => b.id === chosen)) || boxes.find((b) => b.category === it.category) || fallback;
     if (box) out[box.id].push(it);

@@ -8,13 +8,13 @@ Free desktop tools for Windows: desktop boxes that tidy your icons, weather, wor
 
 ## What it does
 
-- **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Text, E-books, Other, or your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
+- **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Text, E-books, Other, or your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit. A folder box shows any other folder (for example one on drive D) on the desktop, with its files left where they are.
 - **Weather** for several cities, and a **world clock**.
 - **Dates** – birthdays and anniversaries (Gregorian or Chinese lunar), countdowns, monthly and weekly items, appointments with a time, and “days since”. A list sorted by how soon things come, plus week and month views with public holidays (China, United States and Italy so far; the week starts on the day usual in your region, which you can change) and, with the lunar calendar on, lunar dates, solar terms and traditional festivals. A Windows notification on the day, when the reminder starts, or a few minutes before an appointment (you can turn it off). Today's date can also be shown in a second calendar (Chinese lunar, Islamic, Hebrew or Persian). Lunar dates come from the Hong Kong Observatory tables. Everything stays on your computer.
 - **Exchange rates** – ECB daily reference rates (USD/CNY and EUR/CNY by default; add your own pairs) with 7-day, 30-day, 6-month and 1-year trends. Reference rates, not live quotes.
 - **Updates** – downloaded in the background and installed when you quit (you can switch to “ask me first” or turn automatic checks off). Every update manifest is signed with our own key and checked before anything is downloaded; the installer must match the signed size and SHA-512.
 - **System monitor** – CPU, GPU (load, memory, temperature where Windows reports it), memory and network, updated every second. Read from the same Windows counters as Task Manager, without administrator rights or drivers; it only samples while the card is shown.
-- **Notes** that save as you type.
+- **Notes** that save as you type. A note can also be a checklist: press Enter for the next item, tick items off, and completed items move to the bottom.
 - **Cleanup** – temporary files, crash dumps, browser caches.
 - **Privacy cleanup** – your own account's recent files, Run/address-bar/search history, activity history, clipboard, DNS cache, and per-browser history, cookies and form data. No administrator rights; browser passwords are never touched.
 

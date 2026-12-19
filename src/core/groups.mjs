@@ -28,8 +28,9 @@ export function viewOf(items, box, groupOf) {
 }
 /** 改归属。box 为 null：盒子和分组都回到自动。group 不给：换了盒子就按规则重新归，没换就不变；为 null：不分组 */
 export function place(state, it, currentBox, { box, group }) {
+  if (it.box && box !== undefined && box !== it.box) { if (box === null) delete state.groupOf[it.file]; return; } // 文件夹盒子里的文件不换盒子：真在那个文件夹里，显示到别处会误导；也不搬文件
   if (box === null) { delete state.overrides[it.file]; delete state.groupOf[it.file]; return; }
-  const b = state.boxes.find((x) => x.id === box); if (!b) return;
+  const b = state.boxes.find((x) => x.id === box); if (!b || (b.category === 'folder' && !it.box)) return; // 桌面上的不进文件夹盒子
   if (box !== currentBox) { state.overrides[it.file] = box; delete state.groupOf[it.file]; }
   if (group === null || b.groups.some((g) => g.id === group)) state.groupOf[it.file] = group;
 }

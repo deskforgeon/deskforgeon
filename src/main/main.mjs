@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from '../core/store.mjs';
-import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES } from '../core/desktop.mjs';
+import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES, FOLDER_LIMIT, folderProblem } from '../core/desktop.mjs';
 import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
@@ -13,6 +13,7 @@ import { migrate, VERSION, SYSINFO, UPDATE } from '../core/migrate.mjs';
 import * as FXC from '../core/fx.mjs';
 import * as DT from '../core/dates.mjs';
 import * as HOL from '../core/holidays.mjs';
+import * as NOTES from '../core/notes.mjs';
 import { updater, spawnInstaller } from './updater.mjs';
 import { KEYS } from '../core/update-keys.mjs';
 import { SOURCES } from '../core/update-sources.mjs';
@@ -70,7 +71,7 @@ const boundsOf = (s) => { const b = onScreen(s); return s.collapsed ? { ...b, he
 
 const CARD_URL = pathToFileURL(path.join(UI, 'card.html')).href;
 const lock = (w) => { w.webContents.setWindowOpenHandler(() => ({ action: 'deny' })); w.webContents.on('will-navigate', (e) => { if (!e.url.startsWith(CARD_URL + '?')) e.preventDefault(); }); }; // 卡片由 window.open 打开，首次加载也算一次跳转
-const webPreferences = { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false };
+const webPreferences = { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false }; /* 不要拼写检查：省得 Chromium 去下词典（关于页写了只在哪几件事上联网） */
 
 // 所有卡片由一个隐藏的宿主窗口用 window.open 打开，共用一个渲染进程（各开各的时 7 张卡片要 486 MB，2026-12-17 实测）
 let host = null, hostReady = null; const opening = new Set(), names = new Map(); let seq = 0; // names：窗口名 → 卡片编号。窗口名每次都新起：沿用旧名时，旧窗口没销毁完就会被当成已有窗口，新卡片不出来
@@ -137,7 +138,14 @@ const shellNames = new Map(); const loadShellNames = () => within(SHELL_ITEMS.ma
 function readDesktop() {
   const { items, problems } = listDesktop(desktopDirs()); if (!SHOTS) items.unshift(...shellItems(win32.shellHidden, (s) => shellNames.get(s.key) || t(s.key))); for (const it of items) it.id = idOf(it.file);
   const now = new Set(items.map((i) => i.file)); for (const k of iconCache.keys()) if (!now.has(k) || k.startsWith('::')) iconCache.delete(k); // 回收站的图标会随空、满变化
-  itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); applyIcons();
+  const folders = {}; for (const b of S().boxes) if (b.category === 'folder') { const r = listDesktop([b.folder], { limit: FOLDER_LIMIT }); for (const it of r.items) { it.box = b.id; it.id = idOf(it.file); } items.push(...r.items); folders[b.id] = { problem: r.problems[0]?.code || null, more: r.more }; }
+  itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, folders, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); applyIcons(); watchFolders();
+}
+/** 文件夹盒子的文件夹也盯着；盒子加了、删了、换了文件夹就重挂。监听不到的（网络盘等）靠 5 分钟一次的重读 */
+const folderWatch = new Map(); function watchFolders() {
+  const want = new Map(S().boxes.filter((b) => b.category === 'folder' && !desktop.folders?.[b.id]?.problem).map((b) => [b.id, b.folder])); // 读不了的（U 盘拔了）先不挂；回来后重挂，旧的监听跟不上换回来的文件夹
+  for (const [id, x] of folderWatch) if (want.get(id) !== x.dir) { try { x.w?.close(); } catch { /* 已经关了 */ } folderWatch.delete(id); }
+  for (const [id, dir] of want) if (!folderWatch.has(id)) { let w = null; try { w = fs.watch(dir, () => { clearTimeout(deb); deb = setTimeout(readDesktop, 400); }); w.on('error', () => {}); } catch { /* 文件夹不在：盒子里会说 */ } folderWatch.set(id, { dir, w }); }
 }
 let deb; function watchDesktop() { for (const d of desktopDirs()) { try { fs.watch(d, () => { clearTimeout(deb); deb = setTimeout(readDesktop, 400); }).on('error', () => {}); } catch { /* 读不了的目录 readDesktop 会报 */ } } setInterval(readDesktop, 5 * 60000); } // 监听可能漏，5 分钟兜底重读
 
@@ -186,28 +194,33 @@ const str = (v, max) => { if (typeof v !== 'string' || v.length > max) throw new
 const int = (v, lo, hi) => { if (!Number.isFinite(v)) throw new Error('BAD_ARG'); return Math.round(Math.min(hi, Math.max(lo, v))); };
 const newId = (p) => p + crypto.randomUUID().slice(0, 8);
 /** 自检把对话框和回收站换成假的（造出来的桌面里的文件不进用户真的回收站） */
-const hooks = { dialog: null, trash: null, fxBase: null, notify: null, today: null, now: null, country: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => dialog.showMessageBox(x, y)))(w, o);
+const REPO = 'https://github.com/deskforgeon/deskforgeon';
+const LINKS = { source: REPO, issues: `${REPO}/issues`, releases: `${REPO}/releases`, license: 'https://www.gnu.org/licenses/gpl-3.0.html', author: () => `https://www.pierceliu.top/${/^zh\b/.test(S().lang || '') ? 'zh' : 'en'}`,
+  openmeteo: 'https://open-meteo.com/', ecb: FXC.SOURCE.link, hko: 'https://www.hko.gov.hk/en/gts/time/conversion.htm' };
+/** Electron 自带的开源组件许可清单（Chromium 和它用的库）：装好的在程序目录，开发态在 node_modules */
+const licensesFile = () => [path.join(path.dirname(process.execPath), 'LICENSES.chromium.html')].find((f) => fs.existsSync(f)) || null;
+const hooks = { dialog: null, trash: null, fxBase: null, notify: null, today: null, now: null, country: null, pickFolder: null, openExternal: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => (x ? dialog.showMessageBox(x, y) : dialog.showMessageBox(y))))(w, o); // 从托盘菜单来的没有窗口
 const idList = (v) => { if (!Array.isArray(v) || v.length > 5000) throw new Error('BAD_ARG'); return v; };
 const boxById = (id) => { const b = S().boxes.find((x) => x.id === id); if (!b) throw new Error('BAD_ARG'); return b; };
-const boxTitle = (b) => b.title || t(b.category); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
+const boxTitle = (b) => b.title || (b.category === 'folder' ? path.basename(b.folder) || b.folder : t(b.category)); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
 const boxOf = (it) => Object.keys(desktop.byBox).find((k) => desktop.byBox[k].includes(it)) ?? null;
 function createGroup(b, w, ids) { if (b.groups.length >= 40) return; const g = { id: newId('g'), title: null }; b.groups.push(g); if (ids) api.assign({ ids, box: b.id, group: g.id }); store.touch(); w?.focus(); push({ type: 'rename', box: b.id, group: g.id }); } // 建好就让用户起名
 // 界面只传编号，不传路径；路径在这里由编号查出来
 const api = {
-  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, category: b.category, collapsed: b.collapsed }, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url, shell: !!i.shell })) }; },
+  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, name: boxTitle(b), auto: b.category === 'folder' ? path.basename(b.folder) || b.folder : t(b.category), category: b.category, collapsed: b.collapsed, folder: b.folder || null }, folder: desktop.folders?.[id] || null, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url, shell: !!i.shell })) }; },
   async openItem({ id }) { const it = itemsById.get(id); if (!it) return { error: 'GONE' }; const e = await openIt(it); return { error: e || null }; },
   itemMenu({ id, ids }, w) {
     const it = itemsById.get(id); if (!it) return; const b = S().boxes.find((x) => x.id === boxOf(it)); if (!b) return; ids = idList(ids ?? [id]);
     const many = ids.length > 1; Menu.buildFromTemplate([...(many ? [{ label: t('selected', { n: ids.length }), enabled: false }, { type: 'separator' }] : [{ label: t('open'), click: () => openIt(it) }, ...(it.shell ? [] : [{ label: t('reveal'), click: () => shell.showItemInFolder(it.file) }]), { type: 'separator' }]),
       { label: t('toGroup'), submenu: [...b.groups.map((g) => ({ label: groupTitle(g), click: () => api.assign({ ids, box: b.id, group: g.id }) })), ...(b.groups.length ? [{ type: 'separator' }] : []), { label: t('newGroup'), click: () => createGroup(b, w, ids) }, { label: t('ungroup'), click: () => api.assign({ ids, box: b.id, group: null }) }] },
-      { label: t('moveTo'), submenu: [...S().boxes.map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] },
+      it.box ? { label: t('folderStay'), enabled: false } : { label: t('moveTo'), submenu: [...S().boxes.filter((b) => b.category !== 'folder').map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] },
       ...(ids.every((i) => itemsById.get(i)?.shell) ? [] : [{ type: 'separator' }, { label: t('toTrash'), accelerator: 'Delete', registerAccelerator: false, click: () => api.deleteItems({ ids }, w) }])]).popup({ window: w });
   },
   /** Delete 键、右键「删除」：移到回收站。先列名字问，没删掉的说出原因 */
   async deleteItems({ ids }, w) {
     const items = idList(ids).map((i) => itemsById.get(i)).filter(Boolean); if (!items.length) return { deleted: 0, skipped: {} };
     const confirm = async (names) => { const r = await ask(w, { type: 'warning', message: names.length === 1 ? t('trashQ1', { name: names[0] }) : t('trashQ', { n: names.length }), detail: `${names.length > 1 ? names.slice(0, 10).join('\n') + (names.length > 10 ? `\n${t('trashMore', { n: names.length - 10 })}` : '') + '\n\n' : ''}${t('trashD')}`, buttons: [t('toTrash'), t('cancel')], defaultId: 0, cancelId: 1 }); return r.response === 0; };
-    const r = await trashItems(items, { own: desktopDirs()[0], confirm, trash: hooks.trash || ((f) => shell.trashItem(f)), journalFile: path.join(dataDir, 'records', `trash-${new Date().toISOString().slice(0, 10)}.jsonl`) });
+    const r = await trashItems(items, { own: (it) => (it.box ? S().boxes.find((b) => b.id === it.box)?.folder : desktopDirs()[0]), confirm, trash: hooks.trash || ((f) => shell.trashItem(f)), journalFile: path.join(dataDir, 'records', `trash-${new Date().toISOString().slice(0, 10)}.jsonl`) });
     if (r.cancelled) return r; readDesktop();
     const why = REASONS.filter((k) => r.skipped[k]).map((k) => `${t(`trash${k}`)}: ${r.skipped[k]}`); // 失败要响：没删掉的说清几项、为什么
     if (why.length) await ask(w, { type: r.deleted ? 'info' : 'error', message: t('trashNot', { n: Object.values(r.skipped).reduce((a, b) => a + b, 0) }), detail: (r.deleted ? `${t('trashDone', { n: r.deleted })}\n\n` : '') + why.join('\n'), buttons: [t('ok')] });
@@ -226,17 +239,32 @@ const api = {
     if (n) { const r = await dialog.showMessageBox(w, { type: 'question', message: t('delGroupQ', { g: groupTitle(g) }), detail: t('delGroupD', { n, b: boxTitle(b) }), buttons: [t('delGroup'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return; }
     removeGroup(S(), id, group); store.touch(); push({ type: 'desktop' });
   },
+  /** 文件夹盒子：选一个文件夹，放成一张新卡片。文件留在原处 */
+  async addFolderBox(_a, w) {
+    const r = hooks.pickFolder ? await hooks.pickFolder() : await dialog.showOpenDialog(w || undefined, { title: t('folderPick'), properties: ['openDirectory', 'dontAddToRecent'] }); if (r.canceled || !r.filePaths?.[0]) return { cancelled: true };
+    const dir = path.resolve(r.filePaths[0]), why = folderProblem(dir, { desktops: desktopDirs(), boxes: S().boxes }); if (why) { await ask(w, { type: 'info', message: t(`folderErr${why}`), detail: dir, buttons: [t('ok')] }); return { error: why }; }
+    const a = area(), k = S().boxes.filter((b) => b.category === 'folder').length % 6; const b = { id: 'f' + crypto.randomUUID().slice(0, 8), category: 'folder', folder: dir, title: null, groups: [], active: null, collapsed: false, locked: false, x: Math.round(a.x + a.width / 2 - CARD.w / 2 + k * 28), y: a.y + 80 + k * 28, w: CARD.w, h: CARD.h };
+    S().boxes.push(b); S().cardsVisible = true; store.touch(); readDesktop(); syncCards(); return { id: b.id };
+  },
+  async changeFolder({ id }, w) { const b = boxById(id); if (b.category !== 'folder') throw new Error('BAD_ARG'); const r = hooks.pickFolder ? await hooks.pickFolder() : await dialog.showOpenDialog(w, { title: t('folderPick'), defaultPath: b.folder, properties: ['openDirectory', 'dontAddToRecent'] }); if (r.canceled || !r.filePaths?.[0]) return { cancelled: true };
+    const dir = path.resolve(r.filePaths[0]), why = folderProblem(dir, { desktops: desktopDirs(), boxes: S().boxes.filter((x) => x !== b) }); if (why) { await ask(w, { type: 'info', message: t(`folderErr${why}`), detail: dir, buttons: [t('ok')] }); return { error: why }; }
+    b.folder = dir; b.active = null; store.touch(); readDesktop(); return { ok: true }; },
+  /** 移除文件夹盒子：只去掉盒子，文件夹和文件不动；那个文件夹里文件的分组记录一起清掉 */
+  async removeBox({ id }, w) { const b = boxById(id); if (b.category !== 'folder') throw new Error('BAD_ARG');
+    const r = await ask(w, { type: 'question', message: t('folderRemoveQ', { b: boxTitle(b) }), detail: `${t('folderRemoveD')}\n\n${b.folder}`, buttons: [t('folderRemove'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return { cancelled: true };
+    for (const it of desktop.byBox[id] || []) delete S().groupOf[it.file]; S().boxes = S().boxes.filter((x) => x !== b); store.touch(); readDesktop(); syncCards(); return { ok: true }; },
+  folderMenu({ id }, w) { const b = boxById(id); if (b.category !== 'folder') return; Menu.buildFromTemplate([{ label: t('folderOpen'), click: () => shell.openPath(b.folder) }, { label: t('folderChange'), click: () => api.changeFolder({ id }, w) }, { type: 'separator' }, { label: t('folderRemove'), click: () => api.removeBox({ id }, w) }]).popup({ window: w }); },
   renameBox({ id, title }) { const b = S().boxes.find((x) => x.id === id); b.title = str(title, 40).trim() || null; store.touch(); },
   collapse({ id }, w) { const b = S().boxes.find((x) => x.id === id); b.collapsed = !b.collapsed; w.setBounds(boundsOf(b)); store.touch(); return b.collapsed; },
   cardLock({ id }) { return !!specOf(id)?.locked; },
   setLock({ id, on }, w) { const s = specOf(id); if (!s) return false; s.locked = !!on; w.setMovable(!s.locked); store.touch(); return s.locked; },
   resize({ id, w: nw, h: nh }, w) { const s = specOf(id); if (!s || s.collapsed || s.locked) return; s.w = int(nw, 200, 1200); s.h = int(nh, 120, 1000); w.setBounds({ x: s.x, y: s.y, width: s.w, height: s.h }); store.touch(); },
   note({ id }) { return S().notes.find((n) => n.id === id); },
-  saveNote({ id, text, color }) { const n = S().notes.find((x) => x.id === id); if (!n) throw new Error('GONE'); if (text !== undefined) n.text = str(text, 200000); if (color !== undefined) n.color = int(color, 0, 4); store.touch(); },
-  newNote(_a, w) { const b = w ? w.getBounds() : { x: 200, y: 100 }; const n = { id: 'n' + crypto.randomUUID().slice(0, 8), text: '', color: S().notes.length % 5, x: b.x + 28, y: b.y + 28, w: w ? b.width : CARD.w, h: w ? b.height : CARD.h }; S().notes.push(n); S().cardsVisible = true; store.touch(); syncCards(); return n.id; },
+  saveNote({ id, text, color, kind, items }) { const n = S().notes.find((x) => x.id === id); if (!n) throw new Error('GONE'); if (text !== undefined) n.text = str(text, 200000); if (items !== undefined) n.items = NOTES.cleanItems(items); if (kind !== undefined) { if (!NOTES.KINDS.includes(kind)) throw new Error('BAD_ARG'); n.kind = kind; } if (color !== undefined) n.color = int(color, 0, 4); store.touch(); },
+  newNote(_a, w) { const b = w ? w.getBounds() : { x: 200, y: 100 }; const n = { id: 'n' + crypto.randomUUID().slice(0, 8), text: '', kind: 'text', items: [], color: S().notes.length % 5, x: b.x + 28, y: b.y + 28, w: w ? b.width : CARD.w, h: w ? b.height : CARD.h }; S().notes.push(n); S().cardsVisible = true; store.touch(); syncCards(); return n.id; },
   async deleteNote({ id }, w) {
     const n = S().notes.find((x) => x.id === id); if (!n) return;
-    if (n.text.trim()) { const r = await dialog.showMessageBox(w, { type: 'warning', message: t('delNoteQ'), buttons: [t('del'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return; }
+    if (n.text.trim() || n.items?.some((x) => x.text.trim())) { const r = await dialog.showMessageBox(w, { type: 'warning', message: t('delNoteQ'), buttons: [t('del'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return; }
     S().notes = S().notes.filter((x) => x.id !== id); store.touch(); syncCards();
   },
   weather() { const x = S().weather, c = x.cities.find((y) => y.id === x.active) || x.cities[0]; return { cities: x.cities.map((y) => ({ id: y.id, name: y.name, region: y.region, temp: y.data?.temp ?? null, stale: !!y.error })), active: c?.id ?? null, city: c ? { name: c.name, region: c.region } : null, data: c?.data || null, error: c?.error || null, attribution: PROVIDER.attribution }; },
@@ -259,6 +287,11 @@ const api = {
   arrange() { arrangeCards(); },
   openPanel({ tab }) { openPanel(tab); },
   attribution() { shell.openExternal(PROVIDER.link); },
+  /** 关于：版本、许可、来源、联网的是哪几样、数据放在哪 */
+  about() { return { version: app.getVersion(), dataDir, electron: process.versions.electron, licenses: !!licensesFile() }; },
+  openLink({ key }) { const u = Object.hasOwn(LINKS, key) ? LINKS[key] : null; if (u) (hooks.openExternal || ((x) => shell.openExternal(x)))(typeof u === 'function' ? u() : u); }, // 只开这张表里的地址，界面传不进别的网址
+  openDataDir() { return shell.openPath(dataDir); },
+  async openLicenses() { const f = licensesFile(); if (!f) return { error: 'MISSING' }; const e = await shell.openPath(f); return { error: e || null }; },
   updateState() { return upd.view(); },
   updateCheck() { return upd.check({ manual: true }); },
   updateDownload() { return upd.download(); },
@@ -315,7 +348,7 @@ function trayIcon() { // 三个方块：收纳盒
 }
 function buildTray() {
   if (!tray) { tray = new Tray(trayIcon()); tray.setToolTip('Deskforgeon'); tray.on('double-click', () => openPanel('cleanup')); }
-  const ready = upd.view(); tray.setContextMenu(Menu.buildFromTemplate([...(ready.status === 'ready' ? [{ label: t('trayUpdate', { v: ready.version }), click: () => upd.install() }, { type: 'separator' }] : []), { label: t('newNote'), click: () => api.newNote({}, null) }, { label: t('cleanup'), click: () => openPanel('cleanup') }, { label: t('privacy'), click: () => openPanel('privacy') }, { label: t('settings'), click: () => openPanel('settings') }, { type: 'separator' },
+  const ready = upd.view(); tray.setContextMenu(Menu.buildFromTemplate([...(ready.status === 'ready' ? [{ label: t('trayUpdate', { v: ready.version }), click: () => upd.install() }, { type: 'separator' }] : []), { label: t('newNote'), click: () => api.newNote({}, null) }, { label: t('newFolderBox'), click: () => api.addFolderBox({}, null) }, { label: t('cleanup'), click: () => openPanel('cleanup') }, { label: t('privacy'), click: () => openPanel('privacy') }, { label: t('settings'), click: () => openPanel('settings') }, { type: 'separator' },
     { label: t('arrange'), click: arrangeCards }, { label: t('showCards'), type: 'checkbox', checked: S().cardsVisible, click: (m) => { S().cardsVisible = m.checked; store.touch(); syncCards(); } },
     { label: t('hideIcons'), type: 'checkbox', checked: S().hideIcons, click: (m) => { setHideIcons(m.checked); buildTray(); } }, { type: 'separator' }, { label: t('quit'), click: () => app.quit() }]));
 }

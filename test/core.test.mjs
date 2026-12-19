@@ -76,7 +76,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 12); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 13); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -181,7 +181,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 12);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 13);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -377,7 +377,7 @@ test('日子：检查界面送来的内容', () => {
   assert.deepEqual(C({ name: '中秋', kind: 'yearly', cal: 'chinese', m: '8', d: '15', y: '', lead: 3, junk: 1 }), { id: null, name: '中秋', kind: 'yearly', lead: 3, notify: true, cal: 'chinese', m: 8, d: 15, leap: false, y: null });
   assert.equal(C({ name: 'x', kind: 'since', date: '2026-01-01', lead: 7 }).lead, 0);
 });
-test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 12); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 13); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
 
 import * as HOL from '../src/core/holidays.mjs';
 test('节气、传统节日：香港天文台表；除夕是正月初一的前一天', () => {
@@ -410,4 +410,29 @@ test('节假日：美国按法律的规则（周末挪到工作日），意大�
   assert.equal(HOL.holidays('CN', '2028-01-01', '2028-12-31').size, 0); assert.deepEqual(HOL.coverage('CN'), { from: 2026, to: 2027 }); assert.equal(HOL.coverage('US'), null);
   for (const [, l] of cn) for (const x of l) if (x.work) assert.ok([0, 6].includes((DT.dayNum([...cn].find(([, y]) => y === l)[0]) + 4) % 7), '调休上班都在周末');
   assert.equal(HOL.resolve('auto', 'it'), 'IT'); assert.equal(HOL.resolve('auto', 'DE'), 'none'); assert.equal(HOL.resolve('US', 'CN'), 'US'); assert.equal(HOL.resolve('XX', 'CN'), 'none');
+});
+
+import * as NT from '../src/core/notes.mjs';
+import { folderProblem, FOLDER_LIMIT } from '../src/core/desktop.mjs';
+import { trashItems } from '../src/core/trash.mjs';
+test('待办清单：文字和清单来回切不丢东西；完成的沉底；坏数据拒收', () => {
+  let k = 0; const id = () => `i${++k}`; const items = NT.toItems('买菜\n\n☑ 交房租\n[x] 取快递\n- 写周报\n[ ] 打电话', id);
+  assert.deepEqual(items.map((x) => [x.text, x.done]), [['买菜', false], ['交房租', true], ['取快递', true], ['写周报', false], ['打电话', false]]);
+  assert.equal(NT.toText(items), '☐ 买菜\n☑ 交房租\n☑ 取快递\n☐ 写周报\n☐ 打电话'); assert.deepEqual(NT.toItems(NT.toText(items), id).map((x) => [x.text, x.done]), items.map((x) => [x.text, x.done]));
+  assert.deepEqual(NT.ordered(items).map((x) => x.text), ['买菜', '写周报', '打电话', '交房租', '取快递']);
+  assert.throws(() => NT.cleanItems([{ id: 'a' }, { id: 'a' }])); assert.throws(() => NT.cleanItems([{ id: '../x' }])); assert.throws(() => NT.cleanItems('x')); assert.equal(NT.cleanItems([{ id: 'a', text: 'x'.repeat(900), done: 1 }])[0].text.length, NT.MAX_TEXT);
+});
+test('migrate: 第 13 版便签有 kind、items，文字不动', () => { const s = { version: 12, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], dates: { items: [] } }; assert.equal(migrate(s), true); assert.equal(s.version, 13); assert.equal(s.notes[0].kind, 'text'); assert.deepEqual(s.notes[0].items, []); assert.equal(s.notes[0].text, '留着'); });
+test('文件夹盒子：文件夹里的只在自己的盒子；桌面上的不进去、它的也不出来；不能是桌面本身、不能重复；只列前 1000 个；删除只认它自己的文件夹', async () => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-fb-')), desk = path.join(d, 'desk'), f = path.join(d, 'work'); fs.mkdirSync(desk); fs.mkdirSync(f);
+  for (const n of ['a.pdf', 'b.txt']) fs.writeFileSync(path.join(f, n), n); fs.writeFileSync(path.join(desk, 'c.pdf'), 'c');
+  const boxes = [{ id: 'docs', category: 'docs' }, { id: 'other', category: 'other' }, { id: 'fb', category: 'folder', folder: f, groups: [] }];
+  const fi = listDesktop([f]).items.map((x) => ({ ...x, box: 'fb' })), di = listDesktop([desk]).items; const by = assign([...di, ...fi], boxes, { [path.join(desk, 'c.pdf')]: 'fb' });
+  assert.deepEqual(by.fb.map((x) => x.name), ['a.pdf', 'b.txt']); assert.deepEqual(by.docs.map((x) => x.name), ['c.pdf'], '桌面上的指定进文件夹盒子也不进');
+  const st = { boxes: [{ id: 'docs', category: 'docs', groups: [] }, ...boxes.slice(2)], overrides: {}, groupOf: {} }; place(st, fi[0], 'fb', { box: 'docs' }); assert.deepEqual(st.overrides, {}, '文件夹里的不换盒子'); place(st, di[0], 'docs', { box: 'fb' }); assert.deepEqual(st.overrides, {});
+  assert.equal(folderProblem(f, { desktops: [desk], boxes: [] }), null); assert.equal(folderProblem(desk + path.sep, { desktops: [desk], boxes: [] }), 'DESKTOP'); assert.equal(folderProblem(f.toUpperCase() === f ? f : f, { desktops: [], boxes }), 'DUP');
+  assert.equal(folderProblem(path.join(d, 'nope'), { desktops: [], boxes: [] }), 'MISSING'); assert.equal(folderProblem(path.join(f, 'a.pdf'), { desktops: [], boxes: [] }), 'NOT_DIR'); assert.equal(folderProblem('relative', { desktops: [], boxes: [] }), 'BAD');
+  const big = path.join(d, 'big'); fs.mkdirSync(big); for (let i = 0; i < FOLDER_LIMIT + 5; i++) fs.writeFileSync(path.join(big, `${i}.txt`), ''); const r = listDesktop([big], { limit: FOLDER_LIMIT }); assert.equal(r.items.length, FOLDER_LIMIT); assert.equal(r.more, 5);
+  const gone = []; const own = (it) => (it.box === 'fb' ? f : desk); const res = await trashItems([...fi.slice(0, 1), { file: path.join(d, 'elsewhere.txt'), name: 'x', box: 'fb' }], { own, confirm: async () => true, trash: async (p) => { gone.push(p); fs.rmSync(p); } });
+  assert.deepEqual(gone, [path.join(f, 'a.pdf')]); assert.equal(res.skipped.NOT_OWN, 1); fs.rmSync(d, { recursive: true });
 });

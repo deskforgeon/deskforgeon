@@ -12,7 +12,7 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
-  const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG());
+  const js = (w, code) => w.webContents.executeJavaScript(code, true); const shot = async (w, n) => { for (let k = 0; k < 3; k++) { try { fs.writeFileSync(path.join(out, `${n}.png`), (await w.webContents.capturePage()).toPNG()); return; } catch { await sleep(500); } } }; /* 截图只是留证据：Windows 偶尔报 UnknownVizError，重试三次，还不行就不截，不算这项失败 */
   const dir = desktopDirs()[0]; const print = () => crypto.createHash('sha1').update(JSON.stringify(fs.readdirSync(dir).sort().map((n) => { const s = fs.statSync(path.join(dir, n)); return [n, s.size, s.mtimeMs]; }))).digest('hex'); const before = print();
   const count = (w) => js(w, 'document.querySelectorAll(".it").length'); const hwnds = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
   await check('W1', '十一张卡片都显示出来，挂在桌面名下', async () => { const ok = await until(async () => { if (cards.size !== 11) return false; for (const w of cards.values()) if (!w.isVisible() || w.attached === undefined || !(await js(w, '!!document.querySelector(".card")'))) return false; return true; }); return { pass: ok && [...cards.values()].every((w) => w.attached), cards: cards.size }; });
@@ -284,6 +284,57 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
         us: /\boff\b/.test(r.us?.cls) && r.us.text.includes('独立日') && r.us.text.includes('补休') && r.us.badge === '' && /\boff\b/.test(r.us4?.cls) };
       return { pass: Object.values(r.checks).every(Boolean), ...r };
     } catch (e) { return { pass: false, step, error: String(e), ...r }; } finally { Object.assign(hooks, { notify: null, today: null, now: null, country: null }); Object.assign(store.data.dates, { items: [], notify: true, sent: {}, view: 'list', holidays: 'auto', weekStart: 'auto' }); store.touch(); }
+  });
+  await check('W26', '文件夹盒子：选一个造出来的文件夹（不是桌面）建成盒子，里面的文件显示在这个盒子里、桌面的盒子不多不少；文件夹里新加的文件自己出现；同一个文件夹、桌面本身不让建；Delete 只删这个文件夹里的（进造出来的回收站）；文件夹不见了盒子里说找不到，回来了又显示；移除盒子后文件夹和文件都还在', async () => {
+    const r = {}, asked = []; const dir = path.join(path.dirname(desktopDirs()[0]), 'mapped'), bin = path.join(path.dirname(desktopDirs()[0]), 'mapped-bin'); let id = null, step = 'start';
+    const names = (w) => js(w, '[...document.querySelectorAll(".grid .it span")].map((x) => x.textContent)');
+    try {
+      fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(path.join(dir, 'sub'), { recursive: true }); fs.mkdirSync(bin, { recursive: true }); for (const n of ['a.pdf', 'b.txt']) fs.writeFileSync(path.join(dir, n), n);
+      const before = store.data.boxes.filter((b) => b.category !== 'folder').map((b) => b.id); hooks.pickFolder = async () => ({ canceled: false, filePaths: [dir] }); hooks.dialog = async (w, o) => { asked.push(o.message); return { response: 0 }; };
+      hooks.trash = async (f) => fs.renameSync(f, path.join(bin, path.basename(f)));
+      step = 'add'; const a = await api.addFolderBox({}, null); id = a.id; r.created = !!id && await until(() => cards.get(id)?.isVisible(), 8000); const w = cards.get(id);
+      r.items = await until(async () => { const x = await names(w); return x.length === 3 && x; }, 6000); r.name = await js(w, 'document.querySelector(".head .name").textContent'); r.menuBtn = await js(w, '!!document.querySelector(".head button[title]") && [...document.querySelectorAll(".head button")].some((b) => b.textContent === "⋯")');
+      const deskBoxes = await Promise.all(before.map((b) => js(cards.get(b), '[...document.querySelectorAll(".grid .it span")].map((x) => x.textContent)'))); r.deskClean = deskBoxes.flat().every((n) => !['a.pdf', 'b.txt', 'sub'].includes(n));
+      step = 'new file'; fs.writeFileSync(path.join(dir, 'c.png'), 'x'); r.live = !!(await until(async () => (await names(w)).includes('c.png'), 6000));
+      step = 'dup'; r.dup = (await api.addFolderBox({}, null)).error === 'DUP'; hooks.pickFolder = async () => ({ canceled: false, filePaths: [desktopDirs()[0]] }); r.desktop = (await api.addFolderBox({}, null)).error === 'DESKTOP';
+      step = 'delete'; const ids = await js(w, '[...document.querySelectorAll(".grid .it")].filter((x) => x.querySelector("span").textContent === "b.txt").map((x) => x.dataset.id)'); const del = await api.deleteItems({ ids }, w); r.deleted = del.deleted === 1 && !fs.existsSync(path.join(dir, 'b.txt')) && fs.existsSync(path.join(bin, 'b.txt'));
+      step = 'missing'; fs.renameSync(dir, dir + '-away'); await api.assign({ ids: [], box: null }); r.missing = !!(await until(() => js(w, 'document.querySelector(".msg")?.textContent || ""').then((x) => x.includes('找不到') && x), 5000));
+      fs.renameSync(dir + '-away', dir); await api.assign({ ids: [], box: null }); r.back = !!(await until(async () => (await names(w)).includes('a.pdf'), 5000));
+      await shot(w, 'folder-box');
+      step = 'remove'; r.removed = (await api.removeBox({ id }, w)).ok && await until(() => !cards.get(id), 6000) && !store.data.boxes.some((b) => b.id === id); id = null; r.kept = fs.existsSync(path.join(dir, 'a.pdf')) && fs.existsSync(path.join(dir, 'sub'));
+      r.asked = asked.length; return { pass: !!r.created && JSON.stringify(r.items) === JSON.stringify(['a.pdf', 'b.txt', 'sub']) && r.name.startsWith('mapped') && r.menuBtn && r.deskClean && r.live && r.dup && r.desktop && r.deleted && r.missing && r.back && r.removed && r.kept, ...r };
+    } catch (e) { return { pass: false, step, error: String(e), ...r }; } finally { hooks.pickFolder = null; hooks.dialog = null; hooks.trash = null; if (id) { store.data.boxes = store.data.boxes.filter((b) => b.id !== id); syncCards(); } fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(dir + '-away', { recursive: true, force: true }); fs.rmSync(bin, { recursive: true, force: true }); await api.assign({ ids: [], box: null }); }
+  });
+  await check('W27', '便签的待办清单：用鼠标点 ☑ 把文字改成清单（☑ 开头的算完成、沉底）；在添加框里打字回车加一项；在一项里回车加空的下一项、退格删掉；点勾选框完成；按住拖动改顺序；「清除已完成」点两次才清；改回文字每行带 ☐ / ☑', async () => {
+    const r = {}; let id = null, step = 'start'; const S = () => store.data.notes.find((n) => n.id === id);
+    const at = async (w, sel) => { const xy = await js(w, `(() => { const b = document.querySelector(${JSON.stringify(sel)}); if (!b) return null; const q = b.getBoundingClientRect(); return [Math.round(q.left + q.width / 2), Math.round(q.top + q.height / 2)]; })()`); if (!xy) throw new Error(`missing ${sel}`); return xy; };
+    const click = async (w, sel) => { step = sel; const [x, y] = await at(w, sel); w.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 }); await sleep(60); w.webContents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 }); await sleep(350); };
+    const keyIn = async (w, k) => { w.webContents.sendInputEvent({ type: 'keyDown', keyCode: k }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode: k }); await sleep(250); };
+    const rows = (w) => js(w, '[...document.querySelectorAll(".todo-r")].map((x) => (x.classList.contains("done") ? "x " : "o ") + x.querySelector(".tx").value)');
+    try {
+      id = api.newNote({}, null); api.saveNote({ id, text: '买菜\n☑ 交房租\n写周报' }); syncCards(); r.open = await until(() => cards.get(id)?.isVisible(), 8000); const w = cards.get(id); await until(() => js(w, '!!document.querySelector("textarea")'), 5000); await js(w, 'location.reload()'); await until(() => js(w, 'document.querySelector("textarea")?.value.length > 0'), 5000);
+      await click(w, '.note .head button[title*="清单"]'); r.list = await until(async () => { const x = await rows(w); return x.length === 3 && x; }, 4000);
+      step = 'add'; await click(w, '.todo-add'); await w.webContents.insertText('打电话'); await keyIn(w, 'Enter'); r.added = S().items.map((x) => x.text);
+      step = 'enter in item'; await click(w, '.todo-r:nth-child(1) .tx'); await keyIn(w, 'End'); await keyIn(w, 'Enter'); r.blank = S().items.length === 5 && S().items[1].text === ''; await keyIn(w, 'Backspace'); r.unblank = S().items.length === 4;
+      step = 'check'; await click(w, '.todo-l .todo-r:nth-child(1) input[type=checkbox]'); r.checked = await rows(w);
+      step = 'drag'; const [x0, y0] = await at(w, '.todo-l:first-child .todo-r:nth-child(2) .hd'), [, y1] = await at(w, '.todo-l:first-child .todo-r:nth-child(1) .hd');
+      w.webContents.sendInputEvent({ type: 'mouseDown', x: x0, y: y0, button: 'left', clickCount: 1 }); for (let k = 1; k <= 8; k++) { w.webContents.sendInputEvent({ type: 'mouseMove', x: x0, y: Math.round(y0 + ((y1 - 8 - y0) * k) / 8), button: 'left', modifiers: ['leftButtonDown'] }); await sleep(40); }
+      w.webContents.sendInputEvent({ type: 'mouseUp', x: x0, y: y1 - 8, button: 'left', clickCount: 1 }); await sleep(400); r.dragged = await rows(w);
+      await shot(w, 'todo');
+      step = 'clear'; await click(w, '.todo-clear'); r.notYet = S().items.filter((x) => x.done).length === 2; await click(w, '.todo-clear'); r.cleared = S().items.map((x) => x.text);
+      step = 'back'; await click(w, '.note .head button[title*="文字"]'); r.text = S().text; r.kind = S().kind;
+      return { pass: JSON.stringify(r.list) === JSON.stringify(['o 买菜', 'o 写周报', 'x 交房租']) && JSON.stringify(r.added) === JSON.stringify(['买菜', '写周报', '打电话', '交房租']) && r.blank && r.unblank && JSON.stringify(r.checked) === JSON.stringify(['o 写周报', 'o 打电话', 'x 买菜', 'x 交房租'])
+        && JSON.stringify(r.dragged) === JSON.stringify(['o 打电话', 'o 写周报', 'x 买菜', 'x 交房租']) && r.notYet && JSON.stringify(r.cleared) === JSON.stringify(['打电话', '写周报']) && r.text === '☐ 打电话\n☐ 写周报' && r.kind === 'text', ...r };
+    } catch (e) { return { pass: false, step, error: String(e), ...r }; } finally { if (id) { store.data.notes = store.data.notes.filter((n) => n.id !== id); store.touch(); syncCards(); } }
+  });
+  await check('W28', '关于：面板里有「关于」页，写着版本、GPL-3.0、数据文件夹的位置和会联网的几样；点「源代码」用鼠标打开的是 GitHub 上的仓库；表外的链接打不开', async () => {
+    const opened = []; hooks.openExternal = (u) => opened.push(u); const r = {};
+    try { const p = openPanel('about'); await until(() => p.isVisible(), 5000); r.text = await until(() => js(p, 'document.querySelector(".about")?.innerText || ""'), 5000); p.focus(); await sleep(400);
+      const xy = await js(p, '(() => { const b = [...document.querySelectorAll(".about .lnk")].find((x) => x.textContent === "源代码"); b.scrollIntoView({ block: "center" }); const q = b.getBoundingClientRect(); return [Math.round(q.left + q.width / 2), Math.round(q.top + q.height / 2)]; })()');
+      p.webContents.sendInputEvent({ type: 'mouseDown', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(60); p.webContents.sendInputEvent({ type: 'mouseUp', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(400);
+      await api.openLink({ key: 'constructor' }); await api.openLink({ key: 'https://evil.example' }); r.opened = opened; await shot(p, 'panel-about'); p.close();
+      return { pass: r.text.includes(app.getVersion()) && r.text.includes('GPL') && r.text.includes(dataDir) && r.text.includes('Open-Meteo') && r.text.includes('欧洲央行') && JSON.stringify(opened) === JSON.stringify(['https://github.com/deskforgeon/deskforgeon']), ...r, text: r.text.slice(0, 200) };
+    } finally { hooks.openExternal = null; }
   });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
