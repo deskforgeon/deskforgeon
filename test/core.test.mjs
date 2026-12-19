@@ -259,6 +259,10 @@ test('update: signed manifest, highest verified source, verified download, cache
   bad(forged, 'BAD_SIGNATURE'); bad(U.signManifest(man('0.9.0'), b.priv, 'k1'), 'BAD_SIGNATURE'); bad(U.signManifest(man('0.9.0'), a.priv, 'k2'), 'UNKNOWN_KEY'); bad('{', 'BAD_JSON'); bad('{"v":2}', 'BAD_FORMAT');
   bad(U.signManifest(man('0.9.0', { file: '../evil.exe' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9.0', { file: 'Deskforgeon-Setup-0.8.0.exe' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9.0', { app: 'other' }), a.priv, 'k1'), 'BAD_FIELDS'); bad(U.signManifest(man('0.9'), a.priv, 'k1'), 'BAD_FIELDS');
   assert.ok(U.newer('0.10.0', '0.9.9') && U.newer('1.0.0', '0.99.99') && !U.newer('0.4.0', '0.4.0') && !U.newer('0.3.9', '0.4.0'));
+  // 本地构建带 -dev.<提交数>：正式版比同号的开发版新，开发版比上一个正式版新；开发版之间按提交数（数字按大小，不按字典序）
+  assert.ok(U.newer('0.7.0', '0.7.0-dev.312') && !U.newer('0.7.0-dev.312', '0.7.0') && U.newer('0.7.0-dev.312', '0.6.0') && !U.newer('0.6.0', '0.7.0-dev.312'));
+  assert.ok(U.newer('0.7.0-dev.10', '0.7.0-dev.9') && !U.newer('0.7.0-dev.9', '0.7.0-dev.10') && U.newer('0.7.0-dev.1', '0.7.0-dev') && !U.newer('0.7.0-dev.5+abc', '0.7.0-dev.5'));
+  assert.ok(U.newer('1.0.0-rc.1', '1.0.0-beta.2') && U.newer('1.0.0-alpha.beta', '1.0.0-alpha.1') && !U.newer('garbage', '0.1.0') && !U.newer('0.8.0', 'garbage'));
   assert.ok(U.inRollout(9, 10) && !U.inRollout(10, 10) && U.inRollout(99, 100) && !U.inRollout(0, 0));
   // 来源：一个连不上、一个旧、一个新 → 取新的；失败的原因留着
   const texts = { dead: null, old: U.signManifest(man('0.5.0'), a.priv, 'k1'), fresh: U.signManifest(man('0.9.0'), a.priv, 'k1'), fake: forged };

@@ -6,8 +6,16 @@ import { fs } from './fsx.mjs';
 
 export const APP = 'deskforgeon';
 const FILE = /^Deskforgeon-Setup-\d+\.\d+\.\d+\.exe$/; const SEMVER = /^\d+\.\d+\.\d+$/;
-/** a 比 b 新？只认 x.y.z */
-export function newer(a, b) { const p = (v) => v.split('.').map(Number); const [x, y] = [p(a), p(b)]; for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i]; return false; }
+/** 版本号按 SemVer：x.y.z，可带预发布段（本地构建是 0.7.0-dev.312，见 AGENTS「版本号」）和构建段（+…，不参与比较）。认不出的给 null */
+export function parseVersion(v) { const m = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v ?? '')); return m && { core: [+m[1], +m[2], +m[3]], pre: m[4] ? m[4].split('.') : [] }; }
+/** a 比 b 新？SemVer 的先后：先比 x.y.z；同一版里带预发布段的更早（0.7.0-dev.312 < 0.7.0），预发布段逐段比，数字按大小、数字早于字母、段少的更早。认不出的一律「不新」 */
+export function newer(a, b) {
+  const x = parseVersion(a), y = parseVersion(b); if (!x || !y) return false; for (let i = 0; i < 3; i++) if (x.core[i] !== y.core[i]) return x.core[i] > y.core[i];
+  if (!x.pre.length || !y.pre.length) return !x.pre.length && y.pre.length > 0;
+  for (let i = 0; i < Math.max(x.pre.length, y.pre.length); i++) { const p = x.pre[i], q = y.pre[i]; if (p === undefined) return false; if (q === undefined) return true; if (p === q) continue;
+    const pn = /^\d+$/.test(p), qn = /^\d+$/.test(q); if (pn && qn) return Number(p) > Number(q); if (pn !== qn) return !pn; return p > q; }
+  return false;
+}
 
 /** 签名：{ v: 1, key: 公钥编号, payload: 清单 JSON 的 base64, sig: 对 payload 解码后字节的 Ed25519 签名 base64 } */
 export function signManifest(m, privateKey, key) {
