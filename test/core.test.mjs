@@ -324,3 +324,12 @@ test('migrate: 文档盒的 Markdown 组并进文本，原来拖进去的转过�
   assert.equal(migrate(s), true); assert.deepEqual(s.boxes[0].groups.map((g) => g.id), ['pdf', 'g1', 'text', 'ebook', 'docother']); assert.equal(s.boxes[0].active, 'text'); assert.deepEqual(s.groupOf, { '/x.txt': 'text', '/y.pdf': 'g1' });
   assert.equal(categoryOf('论文.CAJ', false), 'docs'); assert.equal(categoryOf('书.epub', false), 'docs'); assert.equal(categoryOf('a.zip', false), 'other');
 });
+
+test('卸载：只删程序自己的数据目录（与 main.mjs 同名）；升级时不碰；不问、没带 /DELETEDATA 不删', () => {
+  const root = path.join(import.meta.dirname, '..'); const nsh = fs.readFileSync(path.join(root, 'scripts', 'installer.nsh'), 'utf8'); const main = fs.readFileSync(path.join(root, 'src', 'main', 'main.mjs'), 'utf8');
+  const name = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).build.productName;
+  assert.ok(main.includes(`path.join(LOCAL, '${name} Data')`), 'main.mjs 的数据目录名 = productName + " Data"');
+  const body = nsh.slice(nsh.indexOf('!macro customUnInstall')); const guarded = body.slice(body.indexOf('${ifNot} ${isUpdated}'), body.lastIndexOf('${endIf}'));
+  assert.ok(guarded.includes('StrCpy $R8 "$LOCALAPPDATA\\${PRODUCT_NAME} Data"')); assert.equal((body.match(/RMDir \/r "\$R8"/g) || []).length, 1); assert.ok(guarded.includes('RMDir /r "$R8"'), '删数据在「不是升级」里面');
+  assert.ok(/MB_DEFBUTTON2[^\n]*IDNO dfgKeep/.test(guarded), '对话框缺省是「否」'); assert.ok(guarded.includes('"/DELETEDATA"'));
+});
