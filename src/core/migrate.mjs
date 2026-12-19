@@ -1,7 +1,7 @@
 // 旧版本的设置升到当前版本。只补新东西，不丢便签、位置、归属。返回有没有改。
 import { presetGroups } from './groups.mjs';
 import { arrange, untouched } from './layout.mjs';
-export const VERSION = 11;
+export const VERSION = 12;
 import { FX } from './fx.mjs';
 import { DATES } from './dates.mjs';
 export const SYSINFO = () => ({ show: true, gpu: null, net: null });
@@ -31,6 +31,9 @@ export function migrate(s, area) {
   }
   if (s.version < 11) { // 0.7.0：日子卡片（用户 2026-12-19）。放法同第 6 版
     const c = DATES(); const copy = { ...s, boxes: s.boxes.map((b) => ({ ...b })), weather: s.weather && { ...s.weather }, clock: s.clock && { ...s.clock }, sysinfo: s.sysinfo && { ...s.sysinfo }, fx: s.fx && { ...s.fx }, notes: s.notes.map((n) => ({ ...n })), dates: c }; arrange(copy, area || { x: 0, y: 0, width: 1920, height: 1040 }); s.dates = c; s.version = 11;
+  }
+  if (s.version < 12) { // 0.7.0：日子卡片加周、月视图，节假日，一周从哪天起（用户 2026-12-19）
+    const c = DATES(); for (const k of ['view', 'weekStart', 'holidays']) if (s.dates[k] === undefined) s.dates[k] = c[k]; s.version = 12;
   }
   return s.version !== from;
 }

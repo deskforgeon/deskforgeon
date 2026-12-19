@@ -12,6 +12,7 @@ import { arrange, CARD } from '../core/layout.mjs';
 import { migrate, VERSION, SYSINFO, UPDATE } from '../core/migrate.mjs';
 import * as FXC from '../core/fx.mjs';
 import * as DT from '../core/dates.mjs';
+import * as HOL from '../core/holidays.mjs';
 import { updater, spawnInstaller } from './updater.mjs';
 import { KEYS } from '../core/update-keys.mjs';
 import { SOURCES } from '../core/update-sources.mjs';
@@ -185,7 +186,7 @@ const str = (v, max) => { if (typeof v !== 'string' || v.length > max) throw new
 const int = (v, lo, hi) => { if (!Number.isFinite(v)) throw new Error('BAD_ARG'); return Math.round(Math.min(hi, Math.max(lo, v))); };
 const newId = (p) => p + crypto.randomUUID().slice(0, 8);
 /** 自检把对话框和回收站换成假的（造出来的桌面里的文件不进用户真的回收站） */
-const hooks = { dialog: null, trash: null, fxBase: null, notify: null, today: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => dialog.showMessageBox(x, y)))(w, o);
+const hooks = { dialog: null, trash: null, fxBase: null, notify: null, today: null, now: null, country: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => dialog.showMessageBox(x, y)))(w, o);
 const idList = (v) => { if (!Array.isArray(v) || v.length > 5000) throw new Error('BAD_ARG'); return v; };
 const boxById = (id) => { const b = S().boxes.find((x) => x.id === id); if (!b) throw new Error('BAD_ARG'); return b; };
 const boxTitle = (b) => b.title || t(b.category); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
@@ -248,7 +249,8 @@ const api = {
   },
   async retryFx() { await updateFx(); },
   fxSource() { shell.openExternal(FXC.SOURCE.link); },
-  dates() { const x = S().dates, today = dToday(); return { today, rows: DT.view(x.items, today), items: x.items, notify: x.notify, cal2: x.cal2, max: DT.MAX_ITEMS, range: DT.lunarRange() }; },
+  dates() { const x = S().dates, today = dToday(), country = dCountry(), region = HOL.resolve(x.holidays, country);
+    return { today, rows: DT.view(x.items, today), items: x.items, notify: x.notify, cal2: x.cal2, max: DT.MAX_ITEMS, range: DT.lunarRange(), view: x.view, weekStart: x.weekStart, firstDay: x.weekStart === 'auto' ? firstDay(country) : Number(x.weekStart), autoFirstDay: firstDay(country), holidays: x.holidays, region, autoRegion: HOL.resolve('auto', country), country, coverage: HOL.coverage(region) }; },
   saveDate({ item }) { const x = S().dates, it = DT.clean(item, dToday()); if (it.id) { const i = x.items.findIndex((y) => y.id === it.id); if (i < 0) throw new Error('GONE'); x.items[i] = it; } else { if (x.items.length >= DT.MAX_ITEMS) return { ok: false, error: 'LIMIT' }; it.id = newId('d'); x.items.push(it); }
     store.touch(); push({ type: 'dates' }); checkDates(); return { ok: true, id: it.id }; },
   removeDate({ id }) { const x = S().dates, i = x.items.findIndex((y) => y.id === id); if (i < 0) return; x.items.splice(i, 1); store.touch(); push({ type: 'dates' }); },
@@ -278,7 +280,7 @@ const api = {
     if (act === 'remove') l.splice(i, 1); else if (act === 'up' && i) l.splice(i - 1, 0, l.splice(i, 1)[0]); else if (act === 'move') { if (!moveTo(l, id, to)) return; } store.touch(); push({ type: { cities: 'weather', zones: 'clock', pairs: 'fx' }[list] });
   },
   async set({ key, value }) {
-    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); } else if (key === 'showSysinfo') { S().sysinfo.show = !!value; syncCards(); } else if (key === 'showFx') { S().fx.show = !!value; syncCards(); updateFx(); } else if (key === 'showDates') { S().dates.show = !!value; syncCards(); } else if (key === 'datesNotify') { S().dates.notify = !!value; push({ type: 'dates' }); checkDates(); } else if (key === 'datesCal2' && DT.CAL2.includes(value)) { S().dates.cal2 = value; push({ type: 'dates' }); } else if (key === 'updateMode' && ['auto', 'notify', 'off'].includes(value)) { S().update.mode = value; push({ type: 'update', view: upd.view() }); } else if (key === 'sysGpu' || key === 'sysNet') { S().sysinfo[key === 'sysGpu' ? 'gpu' : 'net'] = typeof value === 'string' && value.length < 300 ? value : null; push({ type: 'sysinfo' }); }
+    if (key === 'lang' && LOCALES[value]) { S().lang = value; buildTray(); push({ type: 'lang', lang: value }); } else if (key === 'showWeather') { S().weather.show = !!value; syncCards(); updateWeather(); } else if (key === 'showClock') { S().clock.show = !!value; syncCards(); } else if (key === 'showSysinfo') { S().sysinfo.show = !!value; syncCards(); } else if (key === 'showFx') { S().fx.show = !!value; syncCards(); updateFx(); } else if (key === 'showDates') { S().dates.show = !!value; syncCards(); } else if (key === 'datesNotify') { S().dates.notify = !!value; push({ type: 'dates' }); checkDates(); } else if (key === 'datesCal2' && DT.CAL2.includes(value)) { S().dates.cal2 = value; push({ type: 'dates' }); } else if (key === 'datesView' && DT.VIEWS.includes(value)) { S().dates.view = value; } else if (key === 'datesWeekStart' && DT.WEEK_STARTS.includes(value)) { S().dates.weekStart = value; push({ type: 'dates' }); } else if (key === 'datesHolidays' && HOL.REGIONS.includes(value)) { S().dates.holidays = value; push({ type: 'dates' }); } else if (key === 'updateMode' && ['auto', 'notify', 'off'].includes(value)) { S().update.mode = value; push({ type: 'update', view: upd.view() }); } else if (key === 'sysGpu' || key === 'sysNet') { S().sysinfo[key === 'sysGpu' ? 'gpu' : 'net'] = typeof value === 'string' && value.length < 300 ? value : null; push({ type: 'sysinfo' }); }
     else if (key === 'hideIcons') { const ok = setHideIcons(!!value); buildTray(); return { ok }; } else if (key === 'autostart' && app.isPackaged) { app.setLoginItemSettings({ openAtLogin: !!value }); return { ok: app.getLoginItemSettings().openAtLogin === !!value }; } else return { ok: false };
     store.touch(); push({ type: 'settings' }); return { ok: true };
   },
@@ -324,11 +326,15 @@ app.on('second-instance', () => openPanel('cleanup'));
 process.on('uncaughtException', (e) => { try { fs.mkdirSync(dataDir, { recursive: true }); fs.appendFileSync(path.join(dataDir, 'errors.log'), `${new Date().toISOString()} ${e?.stack || e}\n`); } catch { /* 写不了日志也要先把图标还回去 */ } restoreIcons(); if (SELFTEST) app.exit(2); else dialog.showErrorBox('Deskforgeon', String(e?.message || e)); });
 
 /** 日子：过了零点重画；到日子、进入提前期时发一次 Windows 通知（用户 2026-12-19：缺省开，卡片设置里能关）。电脑关着错过的，下次开机补；已过去的不补 */
-const dToday = () => hooks.today || DT.localIso(); let dLast = null;
+const dToday = () => hooks.today || DT.localIso(); let dLast = null; const dNow = () => (hooks.now ?? ((d) => d.getHours() * 60 + d.getMinutes())(new Date()));
+/** 系统设置里的国家或地区（不是界面语言：在美国用中文界面的人，节假日和一周的第一天按美国） */
+const dCountry = () => hooks.country || (() => { try { return app.getLocaleCountryCode(); } catch { return ''; } })();
+/** 一周从哪天起：按地区，Intl 的 weekInfo（Node 和 Chromium 都有）；拿不到时按惯例，美国、加拿大、日本等周日，其余周一 */
+function firstDay(country) { try { const l = new Intl.Locale(`und-${country || '001'}`); const w = (l.getWeekInfo?.() || l.weekInfo)?.firstDay; if (w) return w % 7; } catch { /* 按惯例 */ } return ['US', 'CA', 'JP', 'BR', 'MX', 'IL', 'PH', 'KR', 'TW', 'HK'].includes(country) ? 0 : 1; }
 function checkDates() {
   const x = S().dates, today = dToday(); if (today !== dLast) { if (dLast) push({ type: 'dates' }); dLast = today; }
-  if (!x.show || !x.notify) return; const list = DT.due(x.items, today, x.sent); if (!list.length) return;
-  for (const n of list) { const body = n.type === 'today' ? t('dtNotifyToday') + (n.n ? ` · ${t('dtYears', { n: n.n })}` : '') : t('dtNotifyLead', { n: n.days });
+  if (!x.show || !x.notify) return; const list = DT.due(x.items, today, x.sent, dNow()); if (!list.length) return;
+  for (const n of list) { const body = n.type === 'at' ? t('dtNotifyAt', { time: n.time }) : n.type === 'today' ? t('dtNotifyToday') + (n.n ? ` · ${t('dtYears', { n: n.n })}` : '') : t('dtNotifyLead', { n: n.days });
     try { if (hooks.notify) hooks.notify({ title: n.name, body, key: n.key }); else if (Notification.isSupported()) new Notification({ title: n.name, body }).show(); } catch { /* 系统不让发，下次再试 */ continue; } x.sent[n.key] = today; }
   x.sent = DT.pruneSent(x.sent, today); store.touch();
 }

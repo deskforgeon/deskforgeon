@@ -76,7 +76,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 11); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 12); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -181,7 +181,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 11);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 12);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -208,6 +208,13 @@ test('every source module parses', async () => {
   const files = fs.readdirSync(dir, { recursive: true }).filter((f) => /\.(mjs|cjs)$/.test(f));
   assert.ok(files.length > 10);
   const { fileURLToPath } = await import('node:url'); for (const f of files) execFileSync(process.execPath, ['--check', path.join(fileURLToPath(dir), f)], { stdio: 'pipe' }); // Windows 上 URL 的 pathname 是 /D:/…，不能直接当路径
+});
+// 语法检查查不出：句中的 // 把后半行变成注释后，剩下的往往照样合法（2026-12-19 日子卡片因此整个起不来，W* 一片失败）。注释里出现代码就算被吃掉了
+test('no code swallowed by a // comment in the middle of a line', () => {
+  const dir = path.join(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..', 'src'); const CODE = /(\bconst |\blet |\breturn\b|\bawait |=>|\);|\}\)|\bif \(|\bfunction\b)/; const bad = [];
+  for (const f of fs.readdirSync(dir, { recursive: true }).filter((x) => /\.(mjs|cjs)$/.test(x))) fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach((l, i) => {
+    if (/^\s*\/\//.test(l)) return; const m = l.match(/(?<![:'"`\\/])\/\/ (.*)$/); if (m && CODE.test(m[1])) bad.push(`${f}:${i + 1}: ${m[1].slice(0, 80)}`); });
+  assert.deepEqual(bad, []);
 });
 
 test('trashItems: asks first, re-checks, verifies, logs counts only', async () => {
@@ -370,4 +377,37 @@ test('日子：检查界面送来的内容', () => {
   assert.deepEqual(C({ name: '中秋', kind: 'yearly', cal: 'chinese', m: '8', d: '15', y: '', lead: 3, junk: 1 }), { id: null, name: '中秋', kind: 'yearly', lead: 3, notify: true, cal: 'chinese', m: 8, d: 15, leap: false, y: null });
   assert.equal(C({ name: 'x', kind: 'since', date: '2026-01-01', lead: 7 }).lead, 0);
 });
-test('migrate: 第 11 版加日子卡片，别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 11); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 12); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
+
+import * as HOL from '../src/core/holidays.mjs';
+test('节气、传统节日：香港天文台表；除夕是正月初一的前一天', () => {
+  assert.equal(DT.solarTerm('2026-12-22'), 23); assert.equal(DT.solarTerm('2026-12-21'), null); assert.equal(DT.solarTerm('2026-02-04'), 2); assert.equal(DT.solarTerm('2100-12-22'), 23); assert.equal(DT.solarTerm('2100-12-21'), null);
+  assert.equal(DT.lunarFestival('2027-02-05'), 'eve'); assert.equal(DT.lunarFestival('2027-02-06'), 'spring'); assert.equal(DT.lunarFestival('2026-09-25'), 'midautumn'); assert.equal(DT.lunarFestival('2026-09-24'), null);
+});
+test('日程：每周、时刻；日历区间里的每一次（正计时标每满 100 天）', () => {
+  const T = '2026-12-19'; // 周六
+  assert.deepEqual(DT.occurrence({ kind: 'weekly', wd: [1, 3] }, T), { date: '2026-12-21', days: 2, n: null }); assert.equal(DT.occurrence({ kind: 'weekly', wd: [6] }, T).days, 0);
+  const items = [{ id: 'a', name: 'A 在一起', kind: 'since', date: '2026-10-01' }, { id: 'b', name: '例会', kind: 'weekly', wd: [1], time: '09:30' }, { id: 'c', name: 'B 生日', kind: 'yearly', cal: 'chinese', m: 12, d: 1 }, { id: 'd', name: '早会', kind: 'once', date: '2027-01-04', time: '08:00' }];
+  const r = DT.between(items, '2026-12-28', '2027-01-10'); assert.deepEqual(r.map((x) => `${x.date.slice(5)} ${x.name}${x.n ? x.n : ''}`), ['12-28 例会', '01-04 早会', '01-04 例会', '01-08 A 在一起100', '01-08 B 生日']); // 同一天按名字排，名字带字母开头：中文 Windows 上 localeCompare 按拼音
+  assert.equal(DT.between(items, '2027-01-01', '2026-12-01').length, 0); const c = DT.between([items[2]], '2027-01-01', '2027-12-31'); assert.equal(c.length, 2); assert.deepEqual(c.map((x) => DT.toLunar(x.date)), [{ y: 2026, m: 12, d: 1, leap: false }, { y: 2027, m: 12, d: 1, leap: false }]); // 农历腊月初一一个公历年里有两次
+  assert.equal(DT.clean({ name: 'x', kind: 'weekly', wd: [3, 1, 3] }, T).wd.join(), '1,3'); assert.throws(() => DT.clean({ name: 'x', kind: 'weekly', wd: [] }, T)); assert.throws(() => DT.clean({ name: 'x', kind: 'once', date: T, time: '24:00' }, T));
+  const it = DT.clean({ name: 'x', kind: 'once', date: T, time: '15:00', remind: 15 }, T); assert.equal(it.time, '15:00'); assert.equal(it.remind, 15); assert.equal(DT.clean({ name: 'x', kind: 'since', date: T, time: '15:00' }, T).time, undefined);
+});
+test('日程的通知：时刻减提前几分钟发一次；开始 10 分钟后还没发就不补', () => {
+  const T = '2026-12-19', a = { id: 'm', name: '开会', kind: 'once', date: T, time: '15:00', remind: 15 }; const at = (h, m) => h * 60 + m;
+  assert.equal(DT.due([a], T, {}, at(14, 44)).length, 0); assert.equal(DT.due([a], T, {}, at(14, 45))[0].type, 'at'); assert.equal(DT.due([a], T, {}, at(15, 10)).length, 1); assert.equal(DT.due([a], T, {}, at(15, 11)).length, 0);
+  assert.equal(DT.due([a], T, { [`m:${T}:at`]: T }, at(14, 50)).length, 0); assert.equal(DT.due([{ ...a, date: '2026-12-21', lead: 3 }], T, {}, 0)[0].type, 'lead');
+  assert.equal(DT.due([{ id: 'w', name: '例会', kind: 'weekly', wd: [6], time: '09:00' }], T, {}, at(9, 0))[0].key, `w:${T}:at`);
+});
+test('节假日：美国按法律的规则（周末挪到工作日），意大利含复活节星期一和 2026 年起的 10 月 4 日，中国照国务院通知', () => {
+  const ids = (r, a, b) => [...HOL.holidays(r, a, b)].map(([d, l]) => `${d.slice(5)}:${l.map((x) => x.id + (x.observed ? '*' : '') + (x.work ? '+' : '')).join('/')}`);
+  assert.deepEqual(ids('US', '2026-01-01', '2026-12-31'), ['01-01:newyear', '01-19:mlk', '02-16:washington', '05-25:memorial', '06-19:juneteenth', '07-03:independence*', '07-04:independence', '09-07:labor', '10-12:columbus', '11-11:veterans', '11-26:thanksgiving', '12-25:christmas']);
+  assert.deepEqual(ids('US', '2021-12-31', '2021-12-31'), ['12-31:newyear*']); assert.equal(ids('US', '2020-06-19', '2020-06-19').length, 0); // 2022 元旦是周六；六月节 2021 年起
+  assert.deepEqual([2024, 2025, 2026, 2027].map(HOL.easter), ['2024-03-31', '2025-04-20', '2026-04-05', '2027-03-28']);
+  const it = ids('IT', '2026-01-01', '2026-12-31'); assert.equal(it.length, 13); assert.ok(it.includes('04-06:pasquetta') && it.includes('10-04:francesco')); assert.ok(!ids('IT', '2025-10-04', '2025-10-04').length);
+  const cn = HOL.holidays('CN', '2026-01-01', '2027-12-31'); const off = [...cn].filter(([, l]) => l.some((x) => x.off)).length, work = [...cn].filter(([, l]) => l.some((x) => x.work)).length;
+  assert.equal(off, 3 + 9 + 3 + 5 + 3 + 3 + 7 + 3 + 9 + 3 + 5 + 1 + 1 + 7); assert.equal(work, 6 + 5); assert.deepEqual(cn.get('2027-01-31'), [{ id: 'spring', work: true }]); assert.equal(cn.get('2027-02-05')[0].id, 'spring');
+  assert.equal(HOL.holidays('CN', '2028-01-01', '2028-12-31').size, 0); assert.deepEqual(HOL.coverage('CN'), { from: 2026, to: 2027 }); assert.equal(HOL.coverage('US'), null);
+  for (const [, l] of cn) for (const x of l) if (x.work) assert.ok([0, 6].includes((DT.dayNum([...cn].find(([, y]) => y === l)[0]) + 4) % 7), '调休上班都在周末');
+  assert.equal(HOL.resolve('auto', 'it'), 'IT'); assert.equal(HOL.resolve('auto', 'DE'), 'none'); assert.equal(HOL.resolve('US', 'CN'), 'US'); assert.equal(HOL.resolve('XX', 'CN'), 'none');
+});

@@ -120,7 +120,7 @@ async function fxCard() {
   shown(el('div', { class: 'card fx' }, el('div', { class: 'head' }, el('span', { class: 'name' }, t('fx')), ranges, btn(t('settings'), '⚙', () => flip(true))), el('div', { class: 'body' }, body), grip()));
 }
 /** 日子：卡片本身在 ui/dates.mjs；editing 记着设置页里正在改哪一条、表单填到哪了（重画时不丢） */
-const editing = { id: null, form: null }; async function dates() { const my = ++turn; const d = await call('dates'); if (my !== turn) return; datesCard({ t, lang, d, setting, editing, flip, shown, btn, grip, redraw: dates }); }
+const editing = { id: null, form: null, view: null, anchor: null }; /* view、anchor：周、月视图看的是哪一页（翻页不存盘） */ async function dates() { const my = ++turn; const d = await call('dates'); if (my !== turn) return; datesCard({ t, lang, d, setting, editing, flip, shown, btn, grip, redraw: dates }); }
 const draw = { box, note, weather, clock, sysinfo: sys, fx: fxCard, dates }[kind]; addEventListener('dragover', (e) => e.preventDefault()); addEventListener('drop', (e) => e.preventDefault());
 let later = false; addEventListener('sortend', () => { if (later) { later = false; draw(); } });
 window.dfg.on((m) => { if (m.type === 'sysinfo' && m.data) { live?.(m.data); return; } if (document.querySelector('.sorting, .held') && m.type !== 'lang') { later = true; return; } /* 拖动排序时先不重画，松手后补上 */ if (m.type === 'lang') { lang = m.lang; t = tr(lang); draw(); } else if (m.type === 'desktop' && kind === 'box' && !document.querySelector('.head input')) draw(); else if (m.type === kind && kind !== 'box') { if (!setting) draw(); } else if (m.type === 'rename' && m.box === id) { renaming = m.group; draw(); } });

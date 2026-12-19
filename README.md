@@ -2,7 +2,7 @@
 
 English · [简体中文](README.zh-CN.md)
 
-Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, dates and countdowns, exchange rates, system monitor, notes, disk cleanup and privacy cleanup. No ads, no promotional pop-ups, no account.
+Free desktop tools for Windows: desktop boxes that tidy your icons, weather, world clock, a calendar with dates and appointments, exchange rates, system monitor, notes, disk cleanup and privacy cleanup. No ads, no promotional pop-ups, no account.
 
 ![Deskforgeon cards on a Windows desktop: weather, apps, exchange rates, world clock, documents, system monitor, a note, folders and pictures](screenshot.en.png)
 
@@ -10,7 +10,7 @@ Free desktop tools for Windows: desktop boxes that tidy your icons, weather, wor
 
 - **Boxes** – desktop items sorted into Apps, Folders, Documents, Pictures and Other, with groups inside each box (PDF, Office, Text, E-books, Other, or your own). The real files never move; Windows' own desktop icons are hidden while the boxes are shown and come back when you hide the cards or quit.
 - **Weather** for several cities, and a **world clock**.
-- **Dates** – birthdays and anniversaries (Gregorian or Chinese lunar), countdowns, monthly dates and “days since”, sorted by how soon they come. A Windows notification on the day and when the reminder starts (you can turn it off). Today's date can also be shown in a second calendar (Chinese lunar, Islamic, Hebrew or Persian). Lunar dates come from the Hong Kong Observatory tables. Everything stays on your computer.
+- **Dates** – birthdays and anniversaries (Gregorian or Chinese lunar), countdowns, monthly and weekly items, appointments with a time, and “days since”. A list sorted by how soon things come, plus week and month views with public holidays (China, United States and Italy so far; the week starts on the day usual in your region, which you can change) and, with the lunar calendar on, lunar dates, solar terms and traditional festivals. A Windows notification on the day, when the reminder starts, or a few minutes before an appointment (you can turn it off). Today's date can also be shown in a second calendar (Chinese lunar, Islamic, Hebrew or Persian). Lunar dates come from the Hong Kong Observatory tables. Everything stays on your computer.
 - **Exchange rates** – ECB daily reference rates (USD/CNY and EUR/CNY by default; add your own pairs) with 7-day, 30-day, 6-month and 1-year trends. Reference rates, not live quotes.
 - **Updates** – downloaded in the background and installed when you quit (you can switch to “ask me first” or turn automatic checks off). Every update manifest is signed with our own key and checked before anything is downloaded; the installer must match the signed size and SHA-512.
 - **System monitor** – CPU, GPU (load, memory, temperature where Windows reports it), memory and network, updated every second. Read from the same Windows counters as Task Manager, without administrator rights or drivers; it only samples while the card is shown.
@@ -49,3 +49,5 @@ Euro foreign exchange reference rates from the [European Central Bank](https://w
 ## License
 
 GPL-3.0-only. See [LICENSE](LICENSE).
+
+Author: [pierceliu.top](https://www.pierceliu.top/en)
