@@ -8,7 +8,7 @@ import { shellItems } from '../core/desktop.mjs';
 import * as DT from '../core/dates.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ upd, sys, hooks, gate, unbury, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   const check = async (id, name, f) => { let r; try { r = await f(); } catch (e) { r = { pass: false, error: String(e?.stack || e) }; } results.push({ id, name, ...r, pass: !!r.pass }); };
@@ -335,6 +335,12 @@ export async function run({ upd, sys, hooks, gate, applyIcons, app, api, cards, 
       await api.openLink({ key: 'constructor' }); await api.openLink({ key: 'https://evil.example' }); r.opened = opened; await shot(p, 'panel-about'); p.close();
       return { pass: r.text.includes(app.getVersion()) && r.text.includes('GPL') && r.text.includes(dataDir) && r.text.includes('Open-Meteo') && r.text.includes('欧洲央行') && JSON.stringify(opened) === JSON.stringify(['https://github.com/deskforgeon/deskforgeon']), ...r, text: r.text.slice(0, 200) };
     } finally { hooks.openExternal = null; }
+  });
+  await check('W29', '卡片紧贴在桌面窗口（Progman）上面：一张都不在它下面、都不是置顶的；每张卡片再垫一次后仍是这样，下面没有别人的可见窗口（被桌面盖住要在「显示桌面」时才出现，自检不按真的 Win+D，那一路靠真机上的记录器验证）', async () => {
+    const live = () => [...cards.values()].filter((w) => !w.isDestroyed() && w.isVisible()); const hw = () => live().map(win32.hwndOf); const own = () => [...cards.values()].filter((w) => !w.isDestroyed()).map(win32.hwndOf);
+    const r = { startUnder: win32.underDesktop(hw()).length, startTop: live().filter((w) => win32.isTopmost(w)).length }; for (const w of live()) win32.sendToBottom(w); await sleep(300);
+    r.under = win32.underDesktop(hw()).length; r.top = live().filter((w) => win32.isTopmost(w)).length; r.below = live().map((w) => win32.visibleBelow(w, own())).flat().slice(0, 5); r.lifted = unbury();
+    return { pass: r.startUnder === 0 && r.startTop === 0 && r.under === 0 && r.top === 0 && !r.below.length && r.lifted === 0, ...r };
   });
   await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {

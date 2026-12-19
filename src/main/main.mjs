@@ -110,6 +110,8 @@ function keepDown(fg = win32.foregroundWindow()) {
   const own = [...cards.values(), panel, host].filter((w) => w && !w.isDestroyed()).map(win32.hwndOf); let n = 0;
   for (const w of cards.values()) if (!w.isDestroyed() && w.isVisible() && win32.visibleBelow(w, own).length) { win32.sendToBottom(w); n++; } return n; // 和 W3 同一个判据：卡片下面不该有别人的窗口
 }
+/** 被排到桌面窗口下面的卡片提回来（显示桌面时最容易发生；这时前台正是桌面，keepDown 不管，所以单独每秒查） */
+function unbury() { const live = [...cards.values()].filter((w) => !w.isDestroyed() && w.isVisible()); const low = new Set(win32.underDesktop(live.map(win32.hwndOf))); let n = 0; for (const w of live) if (low.has(win32.hwndOf(w))) { win32.sendToBottom(w); n++; } return n; }
 function syncCards() {
   const want = wanted();
   for (const id of [...cards.keys()]) if (!want.includes(id)) closeCard(id);
@@ -375,7 +377,7 @@ app.whenReady().then(async () => {
   store = new Store(path.join(dataDir, 'state.json'), defaults());
   if (migrate(S(), area())) store.touch();
   await loadShellNames(); readDesktop(); buildTray(); syncCards(); watchDesktop();
-  setInterval(() => { if (gate.heal && !quitting) syncCards(); else applyIcons(); keepDown(); }, 3000); setInterval(() => { const fg = win32.foregroundWindow(); if (!fg || win32.isDesktop(fg)) return; if ([...cards.values(), panel, host].some((w) => w && !w.isDestroyed() && win32.hwndOf(w) === fg)) return;
+  setInterval(() => { if (gate.heal && !quitting) syncCards(); else applyIcons(); keepDown(); }, 3000); setInterval(() => { unbury(); const fg = win32.foregroundWindow(); if (!fg || win32.isDesktop(fg)) return; if ([...cards.values(), panel, host].some((w) => w && !w.isDestroyed() && win32.hwndOf(w) === fg)) return;
     if ([...cards.values()].some((w) => !w.isDestroyed() && w.isVisible() && win32.isAbove(win32.hwndOf(w), fg))) keepDown(fg); }, 1000); // 便宜的每秒一查：有卡片排在前台窗口上面才动手（Win+D 回来时系统有时不发事件）
   win32.onForeground(() => { for (const ms of [50, 500, 1200]) setTimeout(() => keepDown(), ms); }); // 事件比窗口还原完要早，Windows 可能在那之后又把卡片放上来 // 缺了的卡片补开，图标状态跟上
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
@@ -386,5 +388,5 @@ app.whenReady().then(async () => {
   if (store.problem) openPanel('settings');
   if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
   if (SHOTS) (await import('./shots.mjs')).run({ app, api, cards, store, win32, lang: arg('--shots'), out: path.resolve(arg('--out') || dataDir) }); // README 截图，假桌面上
-  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  else if (SELFTEST) (await import('./selftest.mjs')).run({ upd, sys, hooks, gate, unbury, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

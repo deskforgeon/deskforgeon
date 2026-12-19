@@ -16,7 +16,22 @@ export const hwndOf = (win) => Number(win.getNativeWindowHandle().readBigInt64LE
 export const progman = () => num(FindWindowW('Progman', null));
 
 export function attachToDesktop(win) { const p = progman(); if (!p) return false; SetWindowLongPtrW(hwndOf(win), -8 /* GWLP_HWNDPARENT：设所有者 */, p); sendToBottom(win); return num(GetWindow(hwndOf(win), 4 /* GW_OWNER */)) === p; }
-export function sendToBottom(win) { SetWindowPos(hwndOf(win), 1 /* HWND_BOTTOM */, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0010 | 0x0200); } // 不改大小、位置，不激活，不动所有者
+const GetWindowLongPtrW = u.func('intptr_t __stdcall GetWindowLongPtrW(intptr_t h, int idx)');
+const KEEP = 0x0001 | 0x0002 | 0x0010 | 0x0200; // 不改大小、位置，不激活，不动所有者
+const topmost = (h) => (num(GetWindowLongPtrW(h, -20 /* GWL_EXSTYLE */)) & 0x8 /* WS_EX_TOPMOST */) !== 0;
+/**
+ * 卡片垫下去：紧贴在桌面窗口（Progman）上面，不是整个 Z 序的最底下（2026-12-19 用户报、记录器抓到）。
+ * Windows 11 24H2 的「显示桌面」把 Progman 提到所有窗口上面；这时再用 HWND_BOTTOM，卡片就排到了 Progman 下面、被桌面盖住，看着像消失了。
+ * 平时 Progman 在最底下，两种做法一样：卡片在所有普通窗口下面。紧挨着的上一个窗口是置顶窗口时（任务栏等）用 HWND_TOP：不能插进置顶的那一层
+ */
+export function sendToBottom(win) {
+  const h = hwndOf(win), pm = progman(); if (!pm) { SetWindowPos(h, 1 /* HWND_BOTTOM */, 0, 0, 0, 0, KEEP); return; }
+  const prev = num(GetWindow(pm, 3 /* GW_HWNDPREV */)); if (prev === h) return;
+  SetWindowPos(h, prev && !topmost(prev) ? prev : 0 /* HWND_TOP */, 0, 0, 0, 0, KEEP);
+}
+/** 这些窗口里排到了 Progman 下面的（被桌面盖住、看不见） */
+export function underDesktop(hwnds) { const pm = progman(); if (!pm) return []; const want = new Set(hwnds), out = []; for (let h = num(GetWindow(pm, 2)), i = 0; h && i < 10000; i++, h = num(GetWindow(h, 2))) if (want.has(h)) out.push(h); return out; }
+export const isTopmost = (win) => topmost(hwndOf(win));
 /** a 在 b 上面（Z 序里从 a 往下走能走到 b） */
 export function isAbove(a, b) { for (let h = num(GetWindow(a, 2)), i = 0; h && i < 10000; i++, h = num(GetWindow(h, 2))) if (h === b) return true; return false; }
 const SetForegroundWindow = u.func('bool __stdcall SetForegroundWindow(intptr_t h)');
