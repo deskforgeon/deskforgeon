@@ -55,7 +55,7 @@ export function visibleBelow(win, own) {
 const RegGetValueW = koffi.load('advapi32.dll').func('int __stdcall RegGetValueW(intptr_t key, str16 sub, str16 name, uint flags, void *type, _Out_ uint *data, _Inout_ uint *size)');
 /** 当前用户注册表里的 DWORD；没有就是 null */
 export function userDword(sub, name) { const d = [0]; return RegGetValueW(-2147483647 /* HKEY_CURRENT_USER */, sub, name, 0x10, null, d, [4]) === 0 ? d[0] : null; }
-const EXPLORER = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer';
+export const EXPLORER = 'Software\\Microsoft\\Windows\\CurrentVersion\\Explorer';
 export const shellHidden = (clsid) => userDword(`${EXPLORER}\\HideDesktopIcons\\NewStartPanel`, clsid);
 /** 用户自己在 Windows 里关掉了桌面图标：那就不归我们管 */
 export const userTurnedOff = () => userDword(`${EXPLORER}\\Advanced`, 'HideIcons') === 1;

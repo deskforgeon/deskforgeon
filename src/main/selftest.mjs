@@ -361,12 +361,13 @@ export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor,
     const t0 = Date.now(); r.restart = await I.shellName(desktopDirs()[0]).then((n) => !!n && I.iconWorkerAlive(), (e) => 'ERR ' + e.message); r.restartMs = Date.now() - t0;
     return { pass: r.idle.iconWorker === false && r.restart === true && r.all.privateMB.Browser < 115, ...r };
   });
-  await check('W11', '缺省就替换系统图标；关卡片、关设置、正常退出时都还回来', async () => {
+  await check('W11', '缺省就替换系统图标；Windows 自己又把图标显示出来时 2 秒内再藏起来；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
       let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 11 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
-      r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false; app.emit('before-quit'); r.quit = vis() === true;
-    } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 7 && Object.values(r).every(Boolean), ...r }; });
+      r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false;
+      win32.setIconsVisible(true); r.reshownHidden = vis() === true && await until(() => vis() === false, 2000); /* 2026-12-20 用户报图标和卡片同时显示：像 Windows 自己那样直接显示图标窗口、不改 HideIcons */ app.emit('before-quit'); r.quit = vis() === true;
+    } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 8 && Object.values(r).every(Boolean), ...r }; });
   mem.byType = byType;
   const sum = { commit: process.env.DFG_COMMIT || null, packaged: app.isPackaged, electron: process.versions.electron, desktopUntouched: print() === before, mem, passed: results.filter((r) => r.pass).length, total: results.length, results, at: new Date().toISOString() };
   fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify(sum, null, 2)); store.flush(); app.exit(sum.passed === sum.total && sum.desktopUntouched ? 0 : 1);

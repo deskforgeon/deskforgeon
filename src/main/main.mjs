@@ -9,6 +9,7 @@ import { listDesktop, assign, shellItems, SHELL_ITEMS, CATEGORIES, FOLDER_LIMIT,
 import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
+import { iconStep, iconDone } from '../core/icons.mjs';
 import { migrate, VERSION, SYSINFO, UPDATE, defaultAutostart } from '../core/migrate.mjs';
 import * as FXC from '../core/fx.mjs';
 import * as DT from '../core/dates.mjs';
@@ -171,12 +172,12 @@ const running = async () => (ASSUME_CLOSED ? new Set() : new Promise((res) => ex
 const ASSUME_CLOSED = SELFTEST && arg('--clean-root') && process.argv.includes('--assume-closed'); // 只在自检、且只对造出来的目录有效
 const cleanRoots = () => targets(arg('--clean-root') ? { localAppData: path.resolve(arg('--clean-root')) } : { localAppData: LOCAL, temp: app.getPath('temp') });
 // 收纳盒替换系统桌面图标。只在盒子真的显示出来、桌面读得到时才隐藏；盒子没了、关了就还回去，不留空桌面。
-let hiddenList = 0; const gate = { open: !SELFTEST, heal: !SELFTEST };
+const icons = { hidden: 0 }; const gate = { open: !SELFTEST, heal: !SELFTEST };
 function applyIcons() {
-  if (!gate.open || quitting || win32.userTurnedOff()) return;
+  if (!gate.open || quitting) return;
   const want = S().hideIcons && S().cardsVisible && !desktop.problems.length && S().boxes.some((b) => { const w = cards.get(b.id); return w && !w.isDestroyed() && w.isVisible(); });
-  const l = win32.iconList(); // 资源管理器重启后是新窗口，要重新隐藏；同一个窗口只隐藏一次，不和用户在 Windows 菜单里的操作对着干
-  if (want && l && l !== hiddenList) { if (win32.setIconsVisible(false)) { hiddenList = l; tellOnce(); } } else if (!want && hiddenList && win32.setIconsVisible(true)) hiddenList = 0;
+  const l = win32.iconList(), act = iconStep(icons, { want, list: l, shown: !!l && win32.iconsVisible() === true, reg: win32.userDword(`${win32.EXPLORER}\\Advanced`, 'HideIcons') });
+  if (act && win32.setIconsVisible(act === 'show')) { iconDone(icons, act, l); if (act === 'hide') tellOnce(); }
 }
 function tellOnce() { if (S().toldHide || SELFTEST) return; S().toldHide = true; store.touch(); tray.displayBalloon({ iconType: 'info', title: 'Deskforgeon', content: t('toldHide') }); }
 // 隐私清理：自检时注册表挪到沙盒键、文件挪到造出来的目录；有 --clean-root 却没有沙盒键就拒绝，免得碰真记录
@@ -189,7 +190,7 @@ const ACTIONS = SELFTEST ? { dns: async () => { privacyCalls.push('dns'); return
   clipboard: () => new Promise((res) => { clipboard.clear(); const empty = clipboard.availableFormats().length === 0; execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', CLEAR_HISTORY], { windowsHide: true, timeout: 20000 }, (e, out) => { const hist = !e && /True/.test(out); res({ ok: empty && hist, detail: !empty ? 'CLIPBOARD_NOT_EMPTY' : hist ? null : 'HISTORY' }); }); }),
 };
 let lastPriv = null;
-function setHideIcons(hide) { S().hideIcons = hide; store.touch(); applyIcons(); return !hide || !S().cardsVisible || win32.userTurnedOff() || hiddenList !== 0; }
+function setHideIcons(hide) { S().hideIcons = hide; store.touch(); applyIcons(); return !hide || !S().cardsVisible || win32.userTurnedOff() || icons.hidden !== 0; }
 const openIt = (it) => (it.shell ? new Promise((r) => { const p = spawn('explorer.exe', [it.file], { detached: true, stdio: 'ignore' }); p.once('error', (e) => r(e.message)); p.once('spawn', () => { p.unref(); r(''); }); }) : shell.openPath(it.file));
 
 const str = (v, max) => { if (typeof v !== 'string' || v.length > max) throw new Error('BAD_ARG'); return v; };
@@ -354,7 +355,7 @@ function buildTray() {
     { label: t('arrange'), click: arrangeCards }, { label: t('showCards'), type: 'checkbox', checked: S().cardsVisible, click: (m) => { S().cardsVisible = m.checked; store.touch(); syncCards(); } },
     { label: t('hideIcons'), type: 'checkbox', checked: S().hideIcons, click: (m) => { setHideIcons(m.checked); buildTray(); } }, { type: 'separator' }, { label: t('quit'), click: () => app.quit() }]));
 }
-const restoreIcons = () => { try { if (gate.open && (hiddenList || store?.data.hideIcons) && !win32.userTurnedOff()) win32.setIconsVisible(true); } catch { /* 退出途中，尽力 */ } };
+const restoreIcons = () => { try { if (gate.open && (icons.hidden || store?.data.hideIcons) && !win32.userTurnedOff()) win32.setIconsVisible(true); } catch { /* 退出途中，尽力 */ } };
 app.on('before-quit', () => { quitting = true; store?.flush(); restoreIcons(); if (!SELFTEST) upd.onQuit(); }); // 下好了的更新在退出时装（关机、注销时不装）
 app.on('window-all-closed', () => {}); // 常驻托盘
 app.on('second-instance', () => openPanel('cleanup'));
@@ -377,7 +378,7 @@ app.whenReady().then(async () => {
   store = new Store(path.join(dataDir, 'state.json'), defaults());
   if (migrate(S(), area())) store.touch();
   await loadShellNames(); readDesktop(); buildTray(); syncCards(); watchDesktop();
-  setInterval(() => { if (gate.heal && !quitting) syncCards(); else applyIcons(); keepDown(); }, 3000); setInterval(() => { unbury(); const fg = win32.foregroundWindow(); if (!fg || win32.isDesktop(fg)) return; if ([...cards.values(), panel, host].some((w) => w && !w.isDestroyed() && win32.hwndOf(w) === fg)) return;
+  setInterval(() => { if (gate.heal && !quitting) syncCards(); else applyIcons(); keepDown(); }, 3000); setInterval(() => { unbury(); applyIcons(); const fg = win32.foregroundWindow(); if (!fg || win32.isDesktop(fg)) return; if ([...cards.values(), panel, host].some((w) => w && !w.isDestroyed() && win32.hwndOf(w) === fg)) return;
     if ([...cards.values()].some((w) => !w.isDestroyed() && w.isVisible() && win32.isAbove(win32.hwndOf(w), fg))) keepDown(fg); }, 1000); // 便宜的每秒一查：有卡片排在前台窗口上面才动手（Win+D 回来时系统有时不发事件）
   win32.onForeground(() => { for (const ms of [50, 500, 1200]) setTimeout(() => keepDown(), ms); }); // 事件比窗口还原完要早，Windows 可能在那之后又把卡片放上来 // 缺了的卡片补开，图标状态跟上
   screen.on('display-metrics-changed', () => { for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); });
