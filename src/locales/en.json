@@ -233,7 +233,7 @@
     "fxDerived": "cross rates calculated",
     "ebook": "E-books",
     "docother": "Other",
-    "dates": "Dates",
+    "dates": "Calendar",
     "dtEmpty": "Nothing here yet. Add birthdays, anniversaries, countdowns and appointments in ⚙.",
     "dtToday": "Today",
     "dtLeft": "days left",
@@ -404,7 +404,7 @@
     "aboutNet": "What goes online",
     "aboutNetD": "Only these: weather (the city's coordinates are sent to Open-Meteo), exchange rates (from the European Central Bank), online city search (the words you type, to Open-Meteo), and update checks (GitHub and its mirror CNB). Your files, notes, dates and cleanup records never leave this computer. No account, no tracking.",
     "aboutWhere": "Where your data is",
-    "aboutWhereD": "Settings, notes, dates and records are kept in this folder, separate from the program. Updating never touches it; uninstalling asks whether to delete it.",
+    "aboutWhereD": "Settings, notes, calendar and records are kept in this folder, separate from the program. Updating never touches it; uninstalling asks whether to delete it.",
     "aboutOpenDir": "Open the folder",
     "folderView": "Desktop views of folders"
   },

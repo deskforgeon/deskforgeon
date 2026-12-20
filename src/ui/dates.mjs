@@ -20,6 +20,17 @@ const calName = (lang, c) => { try { return new Intl.DisplayNames([intlTag(lang)
 const wdOf = (iso) => (dayNum(iso) + 4) % 7; // 0 周日
 const addDays = (iso, n) => isoOf(dayNum(iso) + n);
 
+/** 月视图的悬停提示：日期、节假日一行行写，当天的事项带红点。放在卡片窗口里，靠近格子、不出界 */
+let tipEl = null;
+function hideTip() { if (tipEl) tipEl.hidden = true; }
+function showTip(c) {
+  if (!tipEl) { tipEl = el('div', { class: 'mtip', role: 'tooltip' }); document.body.append(tipEl); }
+  const head = (c.dataset.tip || '').split('\n').filter(Boolean), evs = (c.dataset.ev || '').split('\n').filter(Boolean);
+  tipEl.replaceChildren(...head.map((l, i) => el(i ? 'div' : 'b', {}, l)), ...evs.map((l) => el('div', { class: 'ev' }, el('i'), l))); tipEl.hidden = false;
+  const r = c.getBoundingClientRect(), w = tipEl.offsetWidth, h = tipEl.offsetHeight, W = window.innerWidth, H = window.innerHeight;
+  const below = r.bottom + 4 + h <= H - 4, top = below ? r.bottom + 4 : Math.max(4, r.top - 4 - h);
+  tipEl.style.left = `${Math.max(4, Math.min(W - w - 4, r.left + r.width / 2 - w / 2))}px`; tipEl.style.top = `${top}px`;
+}
 export function datesCard({ t, lang, d, setting, editing, flip, shown, btn, grip, redraw }) {
   const loc = intlTag(lang); const wdName = (w, style = 'short') => new Date(Date.UTC(2023, 0, 1 + w)).toLocaleDateString(loc, { weekday: style, timeZone: 'UTC' }); const long = (iso) => new Date(iso + 'T12:00').toLocaleDateString(loc, { year: 'numeric', month: 'short', day: 'numeric', weekday: 'short' }); const short = (iso) => new Date(iso + 'T12:00').toLocaleDateString(loc, { month: 'short', day: 'numeric' });
   const today = d.today; if (setting) return shown(settings()); // settings() 也要用 today：先定义再翻面（曾因次序反了，设置页一打开就出错）
@@ -73,10 +84,10 @@ export function datesCard({ t, lang, d, setting, editing, flip, shown, btn, grip
     const cells = [...Array(7)].map((_, i) => el('span', { class: 'wdh' }, wdName((d.firstDay + i) % 7, 'narrow')));
     for (let i = 0; i < days; i++) { const iso = addDays(pageStart, i), x = info(iso, hol), es = on(iso), w = wdOf(iso);
       const cls = ['mc', iso.slice(0, 7) !== anchor.slice(0, 7) ? 'other' : '', iso === today ? 'today' : '', w === 0 || w === 6 ? 'we' : '', x.off ? 'off' : '', x.work ? 'work' : ''].filter(Boolean).join(' ');
-      cells.push(el('button', { class: cls, title: [new Date(iso + 'T12:00').toLocaleDateString(loc, { dateStyle: 'full' }), ...x.tips, ...es.map(evTitle)].join('\n'), 'data-date': iso, onclick: () => { editing.view = 'week'; editing.anchor = iso; call('set', { key: 'datesView', value: 'week' }); redraw(); } },
+      cells.push(el('button', { class: cls + (es.length ? ' has' : ''), 'data-tip': [new Date(iso + 'T12:00').toLocaleDateString(loc, { dateStyle: 'full' }), ...x.tips].join('\n'), 'data-ev': es.map(evTitle).join('\n'), 'aria-label': [new Date(iso + 'T12:00').toLocaleDateString(loc, { dateStyle: 'full' }), ...x.tips, ...es.map(evTitle)].join(', '), 'data-date': iso, onclick: () => { editing.view = 'week'; editing.anchor = iso; call('set', { key: 'datesView', value: 'week' }); redraw(); } },
         el('b', {}, String(Number(iso.slice(8)))), x.line ? el('small', { class: x.cls }, x.line) : null, d.region !== 'CN' ? null : x.off ? el('i', { class: 'bd' }, t('holOff')) : x.work ? el('i', { class: 'bd' }, t('holWork')) : null, // 「休」「班」是中国的习惯（调休）；别的地区只用颜色
         es.length ? el('span', { class: 'dots' }, es.slice(0, 3).map(() => el('i'))) : null)); }
-    body = el('div', { class: 'mgrid', style: `grid-template-rows:auto repeat(${days / 7},1fr)` }, cells);
+    body = el('div', { class: 'mgrid', style: `grid-template-rows:auto repeat(${days / 7},1fr)`, onpointerover: (e) => { const c = e.target.closest?.('.mc'); if (c) showTip(c); else hideTip(); }, onpointerleave: hideTip }, cells); // 自己画的提示：卡片窗口不在前台时，系统的 title 提示常常不出来（用户 2026-12-20：月视图要有标记、鼠标过去有提示）
   } else {
     body = el('div', { class: 'wk' }, [...Array(7)].map((_, i) => { const iso = addDays(pageStart, i), x = info(iso, hol, true), es = on(iso);
       return el('div', { class: `wkr${iso === today ? ' today' : ''}${iso === anchor && iso !== today ? ' sel' : ''}${x.off ? ' off' : ''}`, 'data-date': iso, title: t('dtNewOn', { d: short(iso) }), onclick: (e) => { if (e.target.closest('button')) return; newOn(iso); } },
