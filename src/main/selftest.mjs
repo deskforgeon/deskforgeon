@@ -2,10 +2,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { BrowserWindow } from 'electron';
+import { BrowserWindow, screen } from 'electron';
 import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
 import * as DT from '../core/dates.mjs';
+import { arrange, heightFor } from '../core/layout.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
 export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
@@ -364,13 +365,26 @@ export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor,
     const t0 = Date.now(); r.restart = await I.shellName(desktopDirs()[0]).then((n) => !!n && I.iconWorkerAlive(), (e) => 'ERR ' + e.message); r.restartMs = Date.now() - t0;
     return { pass: r.idle.iconWorker === false && r.restart === true && r.all.privateMB.Browser < 115, ...r };
   });
+  await check('W32', '小屏幕（1536×824，用户 2026-12-21 那台）上排整齐：11 张卡片一样大、互不重叠、都在这块区域里；盒子正好露出两排整图标；每张卡片截图', async () => {
+    const s = store.data, specs = [...s.boxes, s.weather, s.clock, s.sysinfo, s.fx, s.dates, ...s.notes], saved = specs.map((c) => ({ c, x: c.x, y: c.y, w: c.w, h: c.h })), r = {};
+    const real = screen.getPrimaryDisplay().workArea, a = { x: real.x, y: real.y, width: Math.min(1536, real.width), height: Math.min(824, real.height) };
+    const spec = (id) => s.boxes.find((b) => b.id === id) || s.notes.find((n) => n.id === id) || s[id];
+    try {
+      arrange(s, a); for (const [id, w] of cards) { const c = spec(id); if (c && !w.isDestroyed()) w.setBounds({ x: c.x, y: c.y, width: c.w, height: c.h }); } await sleep(1200);
+      const b = [...cards.values()].filter((w) => !w.isDestroyed() && w.isVisible()).map((w) => w.getBounds()); r.cards = b.length; r.sizes = [...new Set(b.map((q) => `${q.width}x${q.height}`))];
+      r.inside = b.every((q) => q.x >= a.x && q.y >= a.y && q.x + q.width <= a.x + a.width && q.y + q.height <= a.y + a.height);
+      r.overlap = b.filter((p, i) => b.some((q, j) => i !== j && p.x < q.x + q.width && q.x < p.x + p.width && p.y < q.y + q.height && q.y < p.y + p.height)).length;
+      r.rows = await until(async () => { const v = await js(cards.get('apps'), 'document.querySelector(".body.rows")?.style.maxHeight'); return v === '170px' && v; }, 5000) || await js(cards.get('apps'), 'document.querySelector(".body.rows")?.style.maxHeight'); for (const [id, w] of cards) await shot(w, `small-${id}`); const dv = s.dates.view, dw = cards.get('dates'), tab = async (n) => { const xy = await js(dw, `(() => { const q = document.querySelector('.dates .head .tabs button:nth-child(${n})').getBoundingClientRect(); return [Math.round(q.left + q.width / 2), Math.round(q.top + q.height / 2)]; })()`); dw.webContents.sendInputEvent({ type: 'mouseDown', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(60); dw.webContents.sendInputEvent({ type: 'mouseUp', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(600); }; await tab(3); await shot(cards.get('dates'), 'small-dates-month'); r.monthRows = await js(cards.get('dates'), '(() => { const c = document.querySelector(".mc"); return c ? Math.round(c.getBoundingClientRect().height) : 0; })()'); await tab(dv === 'week' ? 2 : dv === 'month' ? 3 : 1);
+    } finally { for (const x of saved) Object.assign(x.c, { x: x.x, y: x.y, w: x.w, h: x.h }); for (const [id, w] of cards) { const c = spec(id); if (c && !w.isDestroyed()) w.setBounds({ x: c.x, y: c.y, width: c.w, height: c.h }); } store.touch(); r.settled = await until(async () => (await js(cards.get('apps'), 'document.querySelector(".body.rows")?.style.maxHeight')) === '255px', 5000); await sleep(1500); } /* 等卡片按原来的大小排好再交给下一项（2026-12-21：不等时 W11 的连切五次偶尔超时） */
+    return { pass: r.cards === 11 && r.sizes.every((z) => Math.abs(Number(z.split('x')[1]) - heightFor(2)) <= 2) && Math.max(...r.sizes.map((z) => Number(z.split('x')[0]))) - Math.min(...r.sizes.map((z) => Number(z.split('x')[0]))) <= 2 /* 缩放的屏幕上 Windows 换算会差一两个像素 */ && r.inside && r.overlap === 0 && r.rows === '170px', ...r };
+  });
   await check('W11', '缺省就替换系统图标；Windows 自己又把图标显示出来时 2 秒内再藏起来；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
-      let full = 0; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); if (await until(() => cards.size === 11 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; } r.toggled5 = full === 5;
+      let full = 0; const ms = []; for (let k = 0; k < 5; k++) { await flip(false); await flip(true); const t0 = Date.now(); if (await until(() => cards.size === 11 && [...cards.values()].every((w) => w.isVisible()), 6000)) full++; else r.missing = { size: cards.size, hidden: [...cards].filter(([, w]) => w.isDestroyed() || !w.isVisible()).map(([id]) => id) }; ms.push(Date.now() - t0); } r.toggled5 = full === 5; r.toggleMs = ms;
       r.settingOff = (await api.set({ key: 'hideIcons', value: false })).ok && vis() === true; r.settingOn = (await api.set({ key: 'hideIcons', value: true })).ok && vis() === false;
       win32.setIconsVisible(true); r.reshownHidden = vis() === true && await until(() => vis() === false, 2000); /* 2026-12-20 用户报图标和卡片同时显示：像 Windows 自己那样直接显示图标窗口、不改 HideIcons */ app.emit('before-quit'); r.quit = vis() === true;
-    } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: Object.values(r).length === 8 && Object.values(r).every(Boolean), ...r }; });
+    } finally { win32.setIconsVisible(iconsAtStart !== false); } return { pass: ['hidden', 'cardsOff', 'cardsOn', 'toggled5', 'settingOff', 'settingOn', 'reshownHidden', 'quit'].every((k) => r[k] === true), ...r }; });
   mem.byType = byType;
   const sum = { commit: process.env.DFG_COMMIT || null, packaged: app.isPackaged, electron: process.versions.electron, desktopUntouched: print() === before, mem, passed: results.filter((r) => r.pass).length, total: results.length, results, at: new Date().toISOString() };
   fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify(sum, null, 2)); store.flush(); app.exit(sum.passed === sum.total && sum.desktopUntouched ? 0 : 1);

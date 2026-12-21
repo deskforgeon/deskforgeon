@@ -7,7 +7,7 @@ import { Store } from '../src/core/store.mjs';
 import { categoryOf, listDesktop, assign, shellItems } from '../src/core/desktop.mjs';
 import { targets, scan, clean } from '../src/core/cleanup.mjs';
 import { presetGroups, missingPresets, viewOf, place, removeGroup } from '../src/core/groups.mjs';
-import { arrange, untouched, CARD } from '../src/core/layout.mjs';
+import { arrange, untouched, CARD, grid, heightFor } from '../src/core/layout.mjs';
 import { iconStep, iconDone } from '../src/core/icons.mjs';
 import { migrate, defaultAutostart } from '../src/core/migrate.mjs';
 import { selftestAllowed } from '../src/core/selftest-guard.mjs';
@@ -70,11 +70,21 @@ test('migrate: 旧设置升级后便签、位置、归属、城市都在；升�
   old.hideIcons = false; old.boxes[0].groups = []; assert.equal(migrate(old), false); assert.equal(old.hideIcons, false); assert.deepEqual(old.boxes[0].groups, []);
   const none = { version: 2, boxes: [], notes: [], clock: { show: true }, weather: { show: true, city: null, data: null } }; migrate(none, { x: 0, y: 0, width: 1920, height: 1032 }); assert.deepEqual(none.weather.cities, []);
 });
+test('layout: 11 张卡片在常见屏幕上都放得下、不重叠、不出屏，能大就大；最小的一档也放不下才叠着（用户 2026-12-21 小屏幕上叠在一起）', () => {
+  const full = () => ({ boxes: ['apps', 'folders', 'docs', 'images', 'other'].map((id) => ({ id })), weather: { show: true }, clock: { show: true }, sysinfo: { show: true }, fx: { show: true }, dates: { show: true }, notes: [{ id: 'n1' }] });
+  const cards = (s) => [...s.boxes, s.weather, s.clock, s.sysinfo, s.fx, s.dates, ...s.notes];
+  const want = { '2560x1392': heightFor(3), '1920x1032': heightFor(3), '1707x912': heightFor(2), '1920x1152': heightFor(3), '1536x824': heightFor(2), '1440x852': heightFor(2), '1366x728': heightFor(2) };
+  for (const [k, h] of Object.entries(want)) { const [width, height] = k.split('x').map(Number); const s = full(); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s);
+    assert.equal(l.length, 11); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1, k); assert.equal(l[0].h, h, k); assert.ok(l[0].w >= CARD.minW, `${k}: ${l[0].w}`);
+    for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${k} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${k} 重叠`); } }
+  assert.deepEqual([grid(11, { width: 1536, height: 824 }).rows, grid(11, { width: 1536, height: 824 }).cols], [3, 4]); // 截图里那台：原来 4×2 只有 8 格，3 张叠着
+  const tiny = grid(11, { width: 1280, height: 672 }); assert.equal(tiny.ok, false); const s = full(); arrange(s, { x: 0, y: 0, width: 1280, height: 672 }); for (const a of cards(s)) assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= 1280 && a.y + a.h <= 672, '最小一档叠着时也不出屏');
+});
 test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小的升级时不动', () => {
   const state = (notes) => ({ version: 3, boxes: ['apps', 'folders', 'docs', 'images', 'other'].map((id) => ({ id, w: 300, h: 210 })), weather: { show: true, w: 300, h: 210 }, clock: { show: true, w: 340, h: 210 }, notes: Array.from({ length: notes }, (_, i) => ({ id: 'n' + i, w: 300, h: 210 })) });
   const cards = (s) => [...s.boxes, s.weather, s.clock, ...s.notes];
   for (const [width, height] of [[2560, 1392], [1920, 1032], [1536, 816], [1366, 728], [1280, 672]]) {
-    const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.equal(l[0].h, CARD.h);
+    const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.ok(l[0].h === CARD.h || l[0].h === heightFor(2));
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
   const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 14); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
