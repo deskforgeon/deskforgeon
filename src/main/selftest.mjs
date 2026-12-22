@@ -2,14 +2,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { BrowserWindow, screen } from 'electron';
+import { BrowserWindow, screen, clipboard } from 'electron';
 import { execFile } from 'node:child_process';
 import { shellItems } from '../core/desktop.mjs';
 import * as DT from '../core/dates.mjs';
 import { arrange, heightFor } from '../core/layout.mjs';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 15000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v) return v; if (Date.now() > end) return false; await sleep(150); } };
-export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
+export async function run({ shellops, upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy, out }) {
   const results = []; const iconsAtStart = win32.iconsVisible(); fs.mkdirSync(out, { recursive: true });
   setTimeout(() => { fs.writeFileSync(path.join(out, 'selftest.json'), JSON.stringify({ timeout: true, results, passed: 0, total: 1, mem: {} })); win32.setIconsVisible(iconsAtStart !== false); app.exit(3); }, 300000); // 挂住也要有结论
   // 每项限时 3 分钟（2026-12-19：W31 卡住，整个自检挂了 15 分钟也看不出是哪项）；开始一项就记进 progress.txt
@@ -390,6 +390,43 @@ export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor,
       step = 'back'; await api.assign({ ids: [ids[0]], box: 'images' }); r.back = await until(() => cards.has('images') && cards.get('images').isVisible(), 5000);
     } catch (e) { r.error = `${step}: ${e.message}`; } finally { api.boxHideEmpty({ id: 'images', value: false }); await api.assign({ ids, box: 'images' }); await until(() => cards.has('images'), 5000); }
     r.restored = (await all()).length === r.had; return { pass: r.had > 0 && r.button === true && r.gone === true && r.saved && r.listed && r.back === true && r.restored, ...r };
+  });
+  await check('W34', '收纳盒的快捷键和右键（用户 2026-12-22）：真鼠标右键出的菜单有剪切、复制、重命名、删除、属性、显示更多选项，空白处有粘贴；Ctrl+C 放进剪贴板的是文件；Ctrl+V 粘到文件夹盒子里；Ctrl+X 再 Ctrl+V 是移动；同一处粘贴另起名字；F2 就地改名、只选中扩展名前面；同名不改不覆盖；快捷方式改名补回扩展名、盒子跟着走；盒子重画后 Delete 照样问；Windows 自己的菜单有属性、复制；Alt+Enter 开属性窗口；显示更多选项弹出 Windows 菜单', async () => {
+    const r = {}, menus = [], asked = []; let step = 'start', fid = null; const to = path.join(path.dirname(dir), 'paste-to'); let keep = ''; try { keep = clipboard.readText(); } catch { /* 读不了就不放回 */ } // 自检会动剪贴板：先存下文字，最后放回去（图片放不回去）
+    const mk = (n, v = n) => { const f = path.join(dir, n); fs.writeFileSync(f, v); return f; }; const files = { c: mk('复制我.txt', 'c1'), x: mk('剪我.txt', 'x1'), f2: mk('改我.txt', 'r1') };
+    const d = cards.get('docs'), wc = d.webContents; const names = (w) => js(w, '[...document.querySelectorAll(".grid .it span")].map((s) => s.textContent)');
+    const at = (w, n) => js(w, `(() => { const e = [...document.querySelectorAll(".grid .it")].find((x) => x.querySelector("span")?.textContent === ${JSON.stringify(n)}); if (!e) return null; e.scrollIntoView({ block: "nearest" }); const b = e.getBoundingClientRect(); return { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + 18), id: e.dataset.id }; })()`);
+    const click = async (w, p, button = 'left') => { w.focus(); await sleep(120); w.webContents.sendInputEvent({ type: 'mouseDown', x: p.x, y: p.y, button, clickCount: 1 }); w.webContents.sendInputEvent({ type: 'mouseUp', x: p.x, y: p.y, button, clickCount: 1 }); await sleep(200); };
+    const key = async (w, keyCode, modifiers = []) => { w.focus(); await sleep(120); w.webContents.sendInputEvent({ type: 'keyDown', keyCode, modifiers }); w.webContents.sendInputEvent({ type: 'keyUp', keyCode, modifiers }); await sleep(150); };
+    const pick = async (n) => { const p = await until(() => at(d, n), 6000); if (!p) throw new Error(`没显示 ${n}`); await click(d, p); return p; };
+    hooks.menu = (tpl) => menus.push(tpl.map((x) => x.label).filter(Boolean)); hooks.dialog = async (w, o) => { asked.push(o); return { response: 1 }; };
+    try {
+      step = 'menu'; const p = await pick('复制我.txt'); await click(d, p, 'right'); r.itemMenu = await until(() => menus[0], 3000);
+      const blank = await js(d, '(() => { const b = document.querySelector(".body").getBoundingClientRect(); for (let y = b.bottom - 6; y > b.top; y -= 6) for (let x = b.left + 6; x < b.right - 30; x += 6) { const e = document.elementFromPoint(x, y); if (e && e.closest(".body") && !e.closest(".it")) return { x: Math.round(x), y: Math.round(y) }; } return null; })()'); /* 空白处：不在图标上，也不是右下角的缩放把手 */ await click(d, blank, 'right'); r.blankMenu = await until(() => menus[1], 3000);
+      r.menuOk = !!r.itemMenu && ['剪切', '复制', '重命名', '删除', '属性', '显示更多选项'].every((x) => r.itemMenu.includes(x)) && !!r.blankMenu && r.blankMenu.includes('粘贴'); hooks.menu = null;
+      step = 'copy'; await pick('复制我.txt'); await key(d, 'C', ['control']); r.copied = !!(await until(() => { const c = win32.clipboardFiles(); return c && c.files.includes(files.c) && !c.move; }, 5000));
+      step = 'folder box'; fs.rmSync(to, { recursive: true, force: true }); fs.mkdirSync(to); hooks.pickFolder = async () => ({ canceled: false, filePaths: [to] }); fid = (await api.addFolderBox({}, null)).id; const fb = await until(() => cards.get(fid)?.isVisible() && cards.get(fid), 8000); await until(() => js(fb, '!!document.querySelector(".body")'), 5000);
+      step = 'paste'; await key(fb, 'V', ['control']); r.pasted = !!(await until(() => fs.existsSync(path.join(to, '复制我.txt')) && fs.readFileSync(path.join(to, '复制我.txt'), 'utf8') === 'c1', 10000)) && fs.existsSync(files.c); r.pastedShown = !!(await until(async () => (await names(fb)).includes('复制我.txt'), 6000));
+      step = 'cut'; await pick('剪我.txt'); await key(d, 'X', ['control']); r.cutClip = !!(await until(() => win32.clipboardFiles()?.move, 5000)); await key(fb, 'V', ['control']);
+      r.moved = !!(await until(() => fs.existsSync(path.join(to, '剪我.txt')) && !fs.existsSync(files.x), 10000)); r.cutCleared = !!(await until(() => !win32.clipboardHasFiles(), 3000));
+      step = 'same folder'; await pick('复制我.txt'); await key(d, 'C', ['control']); await until(() => win32.clipboardFiles()?.files.includes(files.c), 5000); await key(d, 'V', ['control']);
+      r.dupName = await until(() => fs.readdirSync(dir).filter((n) => n.startsWith('复制我') && n !== '复制我.txt')[0], 10000); r.dupOk = !!r.dupName && fs.readFileSync(path.join(dir, r.dupName), 'utf8') === 'c1' && fs.readFileSync(files.c, 'utf8') === 'c1';
+      step = 'f2'; await pick('改我.txt'); await key(d, 'F2'); r.stem = await until(() => js(d, '(() => { const i = document.querySelector("input.rn"); return i && document.activeElement === i ? [i.selectionStart, i.selectionEnd] : null; })()'), 3000);
+      await wc.insertText('改好了'); await key(d, 'Enter'); r.renamed = !!(await until(() => fs.existsSync(path.join(dir, '改好了.txt')) && !fs.existsSync(files.f2), 5000)) && !!(await until(async () => (await names(d)).includes('改好了.txt'), 5000));
+      step = 'exists'; const g = await at(d, '改好了.txt'); const n0 = asked.length; const ex = await api.renameItem({ id: g.id, name: '复制我.txt' }, d); r.noOverwrite = ex.error === 'EXISTS' && asked.length === n0 + 1 && fs.readFileSync(path.join(dir, '改好了.txt'), 'utf8') === 'r1' && fs.readFileSync(files.c, 'utf8') === 'c1';
+      step = 'lnk'; const lk = (await api.box({ id: 'apps' })).items.find((i) => i.name === 'lnk-cmd'); await api.assign({ ids: [lk.id], box: 'other' }); const lr = await api.renameItem({ id: lk.id, name: 'lnk-命令' }, d);
+      r.lnk = lr.ok && fs.existsSync(path.join(dir, 'lnk-命令.lnk')) && !fs.existsSync(path.join(dir, 'lnk-cmd.lnk')) && !!(await until(async () => (await api.box({ id: 'other' })).items.some((i) => i.name === 'lnk-命令'), 5000));
+      step = 'delete after redraw'; await pick('改好了.txt'); await api.assign({ ids: [], box: null }); await sleep(800); const n1 = asked.length; await key(d, 'Delete'); r.deleteAsks = !!(await until(() => asked.length > n1 && asked[asked.length - 1].message.includes('改好了.txt'), 4000)) && fs.existsSync(path.join(dir, '改好了.txt'));
+      step = 'native'; r.probe = await shellops.shellProbe([files.c], win32.hwndOf(d)); r.nativeOk = r.probe.count > 5 && ['properties', 'copy'].every((v) => r.probe.verbs.map((x) => x.toLowerCase()).includes(v));
+      step = 'properties'; await pick('复制我.txt'); await key(d, 'Enter', ['alt']); r.props = !!(await until(async () => (await shellops.shellWindows()).list.find((x) => x.title.includes('复制我'))?.title, 8000)); await shellops.shellClose(); r.propsClosed = !!(await until(async () => !(await shellops.shellWindows()).list.length, 5000));
+      step = 'more'; const mid = (await at(d, '复制我.txt')).id; let done = false; const mm = api.moreMenu({ ids: [mid] }, d).then((x) => { done = x; }); r.nativeMenu = !!(await until(() => win32.menuOpen(), 5000)); win32.cancelShellMenu(); r.nativeClosed = !!(await until(() => done, 5000)) && done.chose === null; if (!done) shellops.stopShell(); await Promise.race([mm, sleep(1000)]);
+      return { pass: r.menuOk && r.copied && r.pasted && r.pastedShown && r.cutClip && r.moved && r.cutCleared && r.dupOk && JSON.stringify(r.stem) === '[0,2]' && r.renamed && r.noOverwrite && r.lnk && r.deleteAsks && r.nativeOk && r.props && r.propsClosed && r.nativeMenu && r.nativeClosed, ...r, probe: r.probe && { count: r.probe.count, verbs: r.probe.verbs.slice(0, 30) } };
+    } catch (e) { return { pass: false, step, error: String(e?.stack || e), ...r }; } finally {
+      hooks.menu = null; hooks.dialog = null; hooks.pickFolder = null; if (fid) { store.data.boxes = store.data.boxes.filter((b) => b.id !== fid); syncCards(); }
+      for (const n of fs.readdirSync(dir)) if (/^(复制我|剪我|改我|改好了)/.test(n)) fs.rmSync(path.join(dir, n), { force: true }); if (fs.existsSync(path.join(dir, 'lnk-命令.lnk'))) fs.renameSync(path.join(dir, 'lnk-命令.lnk'), path.join(dir, 'lnk-cmd.lnk'));
+      store.data.overrides = Object.fromEntries(Object.entries(store.data.overrides).filter(([f]) => !/lnk-(cmd|命令)\.lnk$/.test(f))); fs.rmSync(to, { recursive: true, force: true });
+      try { if (typeof keep === 'string' && keep) clipboard.writeText(keep); else clipboard.clear(); } catch { /* 放不回去不算这项失败 */ } await api.assign({ ids: [], box: null });
+    }
   });
   await check('W11', '缺省就替换系统图标；Windows 自己又把图标显示出来时 2 秒内再藏起来；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {

@@ -479,3 +479,15 @@ test('文件夹盒子：文件夹里的只在自己的盒子；桌面上的不�
   const gone = []; const own = (it) => (it.box === 'fb' ? f : desk); const res = await trashItems([...fi.slice(0, 1), { file: path.join(d, 'elsewhere.txt'), name: 'x', box: 'fb' }], { own, confirm: async () => true, trash: async (p) => { gone.push(p); fs.rmSync(p); } });
   assert.deepEqual(gone, [path.join(f, 'a.pdf')]); assert.equal(res.skipped.NOT_OWN, 1); fs.rmSync(d, { recursive: true });
 });
+import { renameTarget } from '../src/core/fileops.mjs';
+test('改名：快捷方式自己补扩展名，普通文件改了扩展名要问，非法名字说出原因', () => {
+  const D = 'C:\\Users\\u\\Desktop\\';
+  assert.deepEqual(renameTarget(D + '记事本.lnk', '写字板', false), { name: '写字板.lnk', extChanged: false });
+  assert.deepEqual(renameTarget(D + '网站.url', ' 新网站 ', false), { name: '新网站.url', extChanged: false });
+  assert.deepEqual(renameTarget(D + '报告.docx', '周报.docx', false), { name: '周报.docx', extChanged: false });
+  assert.deepEqual(renameTarget(D + '报告.docx', '周报', false), { name: '周报', extChanged: true });
+  assert.deepEqual(renameTarget(D + '报告.docx', '报告.DOCX', false), { name: '报告.DOCX', extChanged: false });
+  assert.deepEqual(renameTarget(D + '项目.v2', '项目.v3', true), { name: '项目.v3', extChanged: false });
+  for (const [v, e] of [['', 'EMPTY'], ['  ', 'EMPTY'], ['a/b', 'BAD_CHAR'], ['a:b', 'BAD_CHAR'], ['x?', 'BAD_CHAR'], ['CON', 'RESERVED'], ['nul.txt', 'RESERVED'], ['a.', 'DOT_END'], ['报告.docx', 'SAME'], ['x'.repeat(256), 'TOO_LONG']]) assert.equal(renameTarget(D + '报告.docx', v, false).error, e, v);
+  assert.equal(renameTarget(D + '记事本.lnk', '记事本', false).error, 'SAME');
+});

@@ -33,6 +33,8 @@ import { sql } from '../core/sqlitex.mjs';
 import { moveTo } from '../core/order.mjs';
 import { trashItems, REASONS } from '../core/trash.mjs';
 import { shellName, shellImage } from './icons.mjs';
+import { shellMenu, shellVerb, shellPaste, shellProbe, shellWindows, shellClose, stopShell } from './shellops.mjs';
+import { renameTarget } from '../core/fileops.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url)); const UI = path.join(HERE, '..', 'ui');
 const arg = (n) => { const i = process.argv.indexOf(n); return i > 0 ? process.argv[i + 1] : null; };
@@ -204,22 +206,68 @@ const LINKS = { source: REPO, issues: `${REPO}/issues`, releases: `${REPO}/relea
   openmeteo: 'https://open-meteo.com/', ecb: FXC.SOURCE.link, hko: 'https://www.hko.gov.hk/en/gts/time/conversion.htm' };
 /** Electron 自带的开源组件许可清单（Chromium 和它用的库）：装好的在程序目录，开发态在 node_modules */
 const licensesFile = () => [path.join(path.dirname(process.execPath), 'LICENSES.chromium.html')].find((f) => fs.existsSync(f)) || null;
-const hooks = { dialog: null, trash: null, fxBase: null, notify: null, today: null, now: null, country: null, pickFolder: null, openExternal: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => (x ? dialog.showMessageBox(x, y) : dialog.showMessageBox(y))))(w, o); // 从托盘菜单来的没有窗口
+const hooks = { dialog: null, menu: null, trash: null, fxBase: null, notify: null, today: null, now: null, country: null, pickFolder: null, openExternal: null }; const ask = (w, o) => (hooks.dialog || ((x, y) => (x ? dialog.showMessageBox(x, y) : dialog.showMessageBox(y))))(w, o); // 从托盘菜单来的没有窗口
 const idList = (v) => { if (!Array.isArray(v) || v.length > 5000) throw new Error('BAD_ARG'); return v; };
 const boxById = (id) => { const b = S().boxes.find((x) => x.id === id); if (!b) throw new Error('BAD_ARG'); return b; };
 const boxTitle = (b) => b.title || (b.category === 'folder' ? path.basename(b.folder) || b.folder : t(b.category)); const groupTitle = (g) => g.title || t(isPreset(g.id) ? g.id : 'groupName');
 const boxOf = (it) => Object.keys(desktop.byBox).find((k) => desktop.byBox[k].includes(it)) ?? null;
 function createGroup(b, w, ids) { if (b.groups.length >= 40) return; const g = { id: newId('g'), title: null }; b.groups.push(g); if (ids) api.assign({ ids, box: b.id, group: g.id }); store.touch(); w?.focus(); push({ type: 'rename', box: b.id, group: g.id }); } // 建好就让用户起名
+const popup = (tpl, w) => { if (hooks.menu) hooks.menu(tpl); else Menu.buildFromTemplate(tpl).popup({ window: w }); }; // 自检把菜单换成记录
+const sameFolder = (files) => files.length > 0 && new Set(files.map((x) => (x.shell ? '::' : path.dirname(x.file).toLowerCase()))).size === 1; // Windows 的菜单一次只能对一个文件夹里的东西
+const pasteDir = (b) => (b.category === 'folder' ? b.folder : desktopDirs()[0]);
+const ownerOf = (w) => (w && !w.isDestroyed() ? win32.hwndOf(w) : 0);
+const failed = async (w, e) => { await ask(w, { type: 'error', message: t('shellFail'), detail: String(e?.message || e), buttons: [t('ok')] }); return { error: String(e?.message || e) }; }; // 失败要响
 // 界面只传编号，不传路径；路径在这里由编号查出来
 const api = {
-  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, name: boxTitle(b), auto: b.category === 'folder' ? path.basename(b.folder) || b.folder : t(b.category), category: b.category, collapsed: b.collapsed, folder: b.folder || null }, folder: desktop.folders?.[id] || null, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url, shell: !!i.shell })) }; },
+  async box({ id }) { const b = S().boxes.find((x) => x.id === id), all = desktop.byBox[id] || [], v = viewOf(all, b, S().groupOf); const its = v.items, ic = its.map(iconOf); await within(ic.map((c) => c.ready), 1200); for (const c of ic) if (!c.done) c.late = true; return { box: { title: b.title, name: boxTitle(b), auto: b.category === 'folder' ? path.basename(b.folder) || b.folder : t(b.category), category: b.category, collapsed: b.collapsed, folder: b.folder || null }, folder: desktop.folders?.[id] || null, total: all.length, groups: v.groups.map((g) => ({ ...g, title: groupTitle(g) })), active: v.active, problems: desktop.problems.length, items: its.map((i, k) => ({ id: i.id, name: i.name, icon: ic[k].url, shell: !!i.shell, dir: !!i.isDir })) }; },
   async openItem({ id }) { const it = itemsById.get(id); if (!it) return { error: 'GONE' }; const e = await openIt(it); return { error: e || null }; },
   itemMenu({ id, ids }, w) {
     const it = itemsById.get(id); if (!it) return; const b = S().boxes.find((x) => x.id === boxOf(it)); if (!b) return; ids = idList(ids ?? [id]);
-    const many = ids.length > 1; Menu.buildFromTemplate([...(many ? [{ label: t('selected', { n: ids.length }), enabled: false }, { type: 'separator' }] : [{ label: t('open'), click: () => openIt(it) }, ...(it.shell ? [] : [{ label: t('reveal'), click: () => shell.showItemInFolder(it.file) }]), { type: 'separator' }]),
-      { label: t('toGroup'), submenu: [...b.groups.map((g) => ({ label: groupTitle(g), click: () => api.assign({ ids, box: b.id, group: g.id }) })), ...(b.groups.length ? [{ type: 'separator' }] : []), { label: t('newGroup'), click: () => createGroup(b, w, ids) }, { label: t('ungroup'), click: () => api.assign({ ids, box: b.id, group: null }) }] },
-      it.box ? { label: t('folderStay'), enabled: false } : { label: t('moveTo'), submenu: [...S().boxes.filter((b) => b.category !== 'folder').map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), { type: 'separator' }, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] },
-      ...(ids.every((i) => itemsById.get(i)?.shell) ? [] : [{ type: 'separator' }, { label: t('toTrash'), accelerator: 'Delete', registerAccelerator: false, click: () => api.deleteItems({ ids }, w) }])]).popup({ window: w });
+    const many = ids.length > 1, files = ids.map((i) => itemsById.get(i)).filter(Boolean), real = files.filter((x) => !x.shell); const sep = { type: 'separator' };
+    // 和资源管理器的右键菜单一样的顺序和快捷键；Windows 自己的整份菜单在「显示更多选项」里（2026-12-22 用户：右键、快捷键都没了）
+    popup([...(many ? [{ label: t('selected', { n: ids.length }), enabled: false }, sep] : [{ label: t('open'), accelerator: 'Enter', registerAccelerator: false, click: () => openIt(it) }, sep]),
+      ...(real.length ? [{ label: t('cut'), accelerator: 'CmdOrCtrl+X', registerAccelerator: false, click: () => api.clip({ ids, cut: true }, w) }, { label: t('copy'), accelerator: 'CmdOrCtrl+C', registerAccelerator: false, click: () => api.clip({ ids }, w) }] : []),
+      ...(!many && !it.shell ? [{ label: t('renameItem'), accelerator: 'F2', registerAccelerator: false, click: () => push({ type: 'renameItem', box: b.id, item: it.id }) }] : []),
+      ...(real.length ? [{ label: t('toTrash'), accelerator: 'Delete', registerAccelerator: false, click: () => api.deleteItems({ ids }, w) }] : []), sep,
+      { label: t('toGroup'), submenu: [...b.groups.map((g) => ({ label: groupTitle(g), click: () => api.assign({ ids, box: b.id, group: g.id }) })), ...(b.groups.length ? [sep] : []), { label: t('newGroup'), click: () => createGroup(b, w, ids) }, { label: t('ungroup'), click: () => api.assign({ ids, box: b.id, group: null }) }] },
+      it.box ? { label: t('folderStay'), enabled: false } : { label: t('moveTo'), submenu: [...S().boxes.filter((b) => b.category !== 'folder').map((b) => ({ label: boxTitle(b), click: () => api.assign({ ids, box: b.id }) })), sep, { label: t('auto'), click: () => api.assign({ ids, box: null }) }] }, sep,
+      ...(!many && !it.shell ? [{ label: t('reveal'), click: () => shell.showItemInFolder(it.file) }] : []),
+      { label: t('properties'), accelerator: 'Alt+Enter', registerAccelerator: false, click: () => api.properties({ ids }, w) },
+      { label: t('moreOptions'), enabled: sameFolder(files), click: () => api.moreMenu({ ids }, w) }], w);
+  },
+  /** 盒子空白处的右键：粘贴、新建分组、打开桌面（或这个文件夹） */
+  boxMenu({ id }, w) {
+    const b = boxById(id), dir = pasteDir(b);
+    popup([{ label: t('paste'), accelerator: 'CmdOrCtrl+V', registerAccelerator: false, enabled: win32.clipboardHasFiles(), click: () => api.paste({ id }, w) }, { type: 'separator' }, { label: t('newGroup'), click: () => createGroup(b, w) }, { label: t(b.category === 'folder' ? 'folderOpen' : 'openDesktop'), click: () => shell.openPath(dir) }], w);
+  },
+  /** Ctrl+C、Ctrl+X：交给 Windows 的「复制」「剪切」，放进剪贴板的和资源管理器里复制的一样，哪里都能粘贴 */
+  async clip({ ids, cut }, w) {
+    const files = idList(ids).map((i) => itemsById.get(i)).filter((x) => x && !x.shell); if (!files.length) return { error: 'NONE' };
+    if (!sameFolder(files)) { await ask(w, { type: 'info', message: t('mixedFolders'), buttons: [t('ok')] }); return { error: 'MIXED' }; }
+    try { return await shellVerb(files.map((x) => x.file), ownerOf(w), cut ? 'cut' : 'copy'); } catch (e) { return failed(w, e); }
+  },
+  /** Ctrl+V：粘贴到桌面（文件夹盒子就粘贴到那个文件夹）。复制、移动都用 Windows 自己的复制引擎：同名时它来问、能撤销 */
+  async paste({ id }, w) {
+    const b = boxById(id), dest = pasteDir(b), c = win32.clipboardFiles(); if (!c?.files.length) return { error: 'EMPTY' };
+    const same = (f) => path.resolve(path.dirname(f)).toLowerCase() === path.resolve(dest).toLowerCase(); const files = c.move ? c.files.filter((f) => !same(f)) : c.files; if (!files.length) return { ok: true, n: 0 }; // 剪切了又粘回原处：什么也不用做
+    try { const r = await shellPaste({ files, dest, move: c.move, same: files.every(same), owner: ownerOf(w) }); if (r.ok && c.move) clipboard.clear(); /* 和资源管理器一样：剪切的东西粘贴过去后剪贴板就空了 */ readDesktop(); return { ...r, n: files.length }; } catch (e) { return failed(w, e); }
+  },
+  /** 改名（F2）：就地改；快捷方式补回扩展名，普通文件改了扩展名先问；目标已有同名的就不改、说出来（绝不覆盖） */
+  async renameItem({ id, name }, w) {
+    const it = itemsById.get(id); if (!it || it.shell) return { error: 'GONE' }; const r = renameTarget(it.file, str(name, 300), it.isDir); if (r.error === 'SAME') return { ok: true, same: true };
+    const say = async (code, raw = code) => { await ask(w, { type: 'info', message: t('renameFail', { name: it.name }), detail: t(`rename${code}`, { code: raw }), buttons: [t('ok')] }); return { error: raw }; };
+    if (r.error) return say(r.error);
+    if (r.extChanged && (await ask(w, { type: 'warning', message: t('renameExtQ'), detail: r.name, buttons: [t('renameExtYes'), t('cancel')], defaultId: 1, cancelId: 1 })).response !== 0) return { error: 'CANCELLED' };
+    const to = path.join(path.dirname(it.file), r.name); let e = win32.renameNoReplace(it.file, to); if (e && e.startsWith('WIN') && fs.existsSync(to) && path.resolve(to).toLowerCase() !== path.resolve(it.file).toLowerCase()) e = 'EXISTS';
+    if (e) return say(['EXISTS', 'IN_USE', 'GONE'].includes(e) ? e : 'OTHER', e);
+    for (const k of ['overrides', 'groupOf']) if (Object.hasOwn(S()[k], it.file)) { S()[k][to] = S()[k][it.file]; delete S()[k][it.file]; } /* 用户给它定的盒子、分组跟着新名字走 */ store.touch(); readDesktop(); return { ok: true, name: r.name };
+  },
+  /** Alt+Enter、右键「属性」：Windows 自己的属性窗口 */
+  async properties({ ids }, w) { const files = idList(ids).map((i) => itemsById.get(i)).filter(Boolean); if (!files.length || !sameFolder(files)) return { error: 'MIXED' }; try { return await shellVerb(files.map((x) => x.file), ownerOf(w), 'properties'); } catch (e) { return failed(w, e); } },
+  /** 「显示更多选项」：Windows 自己的整份右键菜单（打开方式、发送到、压缩软件……）。里面的删除、重命名还走我们的（删除要先列名字确认、留记录） */
+  async moreMenu({ ids, shift }, w) {
+    const files = idList(ids).map((i) => itemsById.get(i)).filter(Boolean); if (!files.length || !sameFolder(files)) return { error: 'MIXED' };
+    try { const r = await shellMenu(files.map((x) => x.file), ownerOf(w), !!shift, win32.allowForeground); if (r.chose === 'delete') await api.deleteItems({ ids: files.map((x) => x.id) }, w); else if (r.chose === 'rename' && files.length === 1) push({ type: 'renameItem', box: boxOf(files[0]), item: files[0].id }); else if (r.invoked) setTimeout(readDesktop, 800); return r; } catch (e) { return failed(w, e); }
   },
   /** Delete 键、右键「删除」：移到回收站。先列名字问，没删掉的说出原因 */
   async deleteItems({ ids }, w) {
@@ -394,5 +442,5 @@ app.whenReady().then(async () => {
   if (store.problem) openPanel('settings');
   if (app.isPackaged && !SELFTEST) upd.start(); // 开发态、自检不连 GitHub
   if (SHOTS) (await import('./shots.mjs')).run({ app, api, cards, store, win32, lang: arg('--shots'), out: path.resolve(arg('--out') || dataDir) }); // README 截图，假桌面上
-  else if (SELFTEST) /* 自检模块加载失败（语法错等）要响：写出原因、退出码 3，不能挂着等 */ (await import('./selftest.mjs').catch((e) => { try { fs.mkdirSync(path.resolve(arg('--out') || dataDir), { recursive: true }); fs.writeFileSync(path.join(path.resolve(arg('--out') || dataDir), 'selftest-load-error.txt'), String(e?.stack || e)); } catch { /* 写不了也照样退出 */ } console.error(e); app.exit(3); return new Promise(() => {}); })).run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
+  else if (SELFTEST) /* 自检模块加载失败（语法错等）要响：写出原因、退出码 3，不能挂着等 */ (await import('./selftest.mjs').catch((e) => { try { fs.mkdirSync(path.resolve(arg('--out') || dataDir), { recursive: true }); fs.writeFileSync(path.join(path.resolve(arg('--out') || dataDir), 'selftest-load-error.txt'), String(e?.stack || e)); } catch { /* 写不了也照样退出 */ } console.error(e); app.exit(3); return new Promise(() => {}); })).run({ shellops: { shellProbe, shellWindows, shellClose, stopShell }, upd, sys, hooks, gate, unbury, httpText, sourcesFor, KEYS, applyIcons, app, api, cards, store, dataDir, desktopDirs, openPanel, syncCards, win32, privacy: { reg, sql, calls: privacyCalls }, out: path.resolve(arg('--out') || dataDir) });
 });

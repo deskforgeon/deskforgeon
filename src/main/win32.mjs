@@ -68,3 +68,31 @@ export function iconList() {
 export function iconsVisible() { const l = iconList(); return l ? IsWindowVisible(l) : null; }
 /** 返回实际状态是不是要的那样 */
 export function setIconsVisible(on) { const l = iconList(); if (!l) return false; ShowWindow(l, on ? 5 : 0); return IsWindowVisible(l) === on; }
+
+// 剪贴板里的文件（资源管理器复制、剪切的就是这个格式 CF_HDROP），粘贴前看一眼；Preferred DropEffect 是 2 表示剪切
+const k32 = koffi.load('kernel32.dll'), s32 = koffi.load('shell32.dll');
+const IsClipboardFormatAvailable = u.func('bool __stdcall IsClipboardFormatAvailable(uint f)'), OpenClipboard = u.func('bool __stdcall OpenClipboard(intptr_t h)'), CloseClipboard = u.func('bool __stdcall CloseClipboard()');
+const GetClipboardData = u.func('intptr_t __stdcall GetClipboardData(uint f)'), RegisterClipboardFormatW = u.func('uint __stdcall RegisterClipboardFormatW(str16 name)');
+const DragQueryFileW = s32.func('uint __stdcall DragQueryFileW(intptr_t drop, uint i, _Out_ uint16_t *buf, uint n)');
+const GlobalLock = k32.func('intptr_t __stdcall GlobalLock(intptr_t h)'), GlobalUnlock = k32.func('bool __stdcall GlobalUnlock(intptr_t h)');
+const RtlMoveMemory = k32.func('void __stdcall RtlMoveMemory(_Out_ uint8_t *dst, intptr_t src, uintptr_t n)');
+export const clipboardHasFiles = () => IsClipboardFormatAvailable(15 /* CF_HDROP */);
+export function clipboardFiles() {
+  if (!clipboardHasFiles()) return null; for (let i = 0; i < 10 && !OpenClipboard(0); i++) { /* 别的程序正开着剪贴板 */ } let files = [], move = false;
+  try {
+    const d = num(GetClipboardData(15)); if (!d) return null; const b = new Uint16Array(32768); const n = DragQueryFileW(d, 0xffffffff, null, 0);
+    for (let i = 0; i < n && i < 5000; i++) { const len = DragQueryFileW(d, i, b, 32768); files.push(String.fromCharCode(...b.subarray(0, len))); }
+    const e = num(GetClipboardData(RegisterClipboardFormatW('Preferred DropEffect'))); if (e) { const p = num(GlobalLock(e)); if (p) { const x = Buffer.alloc(4); RtlMoveMemory(x, p, 4); GlobalUnlock(e); move = (x.readUInt32LE(0) & 2) !== 0 && (x.readUInt32LE(0) & 1) === 0; } }
+  } finally { CloseClipboard(); }
+  return { files, move };
+}
+/** 改名：MoveFileExW 不带 REPLACE_EXISTING，目标已有就失败、绝不覆盖（Node 的 fs.rename 在 Windows 上会覆盖） */
+const MoveFileExW = k32.func('bool __stdcall MoveFileExW(str16 from, str16 to, uint flags)'), GetLastError = k32.func('uint __stdcall GetLastError()');
+export function renameNoReplace(from, to) { if (MoveFileExW(from, to, 0)) return null; const e = GetLastError(); return e === 80 || e === 183 ? 'EXISTS' : e === 5 || e === 32 ? 'IN_USE' : e === 2 || e === 3 ? 'GONE' : `WIN${e}`; }
+/** 让外壳那个进程能把自己的菜单拿到前台（不然菜单弹出来点别处不消失） */
+const AllowSetForegroundWindow = u.func('bool __stdcall AllowSetForegroundWindow(uint pid)');
+export const allowForeground = (pid) => AllowSetForegroundWindow(pid || 0xffffffff);
+/** 自检用：有没有弹出来的菜单（#32768 是 Windows 菜单的窗口类）；叫外壳进程收起它的菜单 */
+const PostMessageW = u.func('bool __stdcall PostMessageW(intptr_t h, uint m, uintptr_t w, intptr_t l)');
+export const menuOpen = () => { const h = num(FindWindowW('#32768', null)); return !!h && IsWindowVisible(h); };
+export const cancelShellMenu = () => { const h = num(FindWindowW('DeskforgeonShellMenu', null)); return !!h && PostMessageW(h, 0x1f /* WM_CANCELMODE */, 0, 0); };
