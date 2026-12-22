@@ -10,6 +10,7 @@ import { targets, scan, clean } from '../core/cleanup.mjs';
 import { presetGroups, missingPresets, isPreset, viewOf, place, removeGroup } from '../core/groups.mjs';
 import { arrange, CARD } from '../core/layout.mjs';
 import { iconStep, iconDone } from '../core/icons.mjs';
+import { boxShown } from '../core/boxes.mjs';
 import { migrate, VERSION, SYSINFO, UPDATE, defaultAutostart } from '../core/migrate.mjs';
 import * as FXC from '../core/fx.mjs';
 import * as DT from '../core/dates.mjs';
@@ -55,16 +56,17 @@ const idOf = (file) => crypto.createHash('sha1').update(file).digest('hex').slic
 const area = () => screen.getPrimaryDisplay().workArea;
 function defaults() {
   const s = { version: VERSION, lang: pickLang(app.getLocale()), cardsVisible: true, hideIcons: true, autostartInit: false, overrides: {}, groupOf: {},
-    boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false })),
+    boxes: CATEGORIES.map((c) => ({ id: c, category: c, title: null, groups: presetGroups(c), active: null, collapsed: false, hideEmpty: false })),
     weather: { show: true, cities: [], active: null }, notes: [{ id: 'n1', text: '', color: 0 }],
     clock: { show: true, zones: [{ id: 'z1', tz: null }, { id: 'z2', key: 'london', tz: 'Europe/London' }, { id: 'z3', key: 'newyork', tz: 'America/New_York' }] }, sysinfo: SYSINFO(), fx: FXC.FX(), dates: DT.DATES(), update: UPDATE() }; // 伦敦、纽约是按惯例放的，可删
   arrange(s, area()); return s;
 }
-function arrangeCards() { arrange(S(), area()); for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); store.touch(); }
+function arrangeCards() { arrange(S(), area(), new Set(S().boxes.filter((b) => !shownBoxes().includes(b)))); for (const [id, w] of cards) if (!w.isDestroyed()) w.setBounds(boundsOf(specOf(id))); store.touch(); }
 const WIDGETS = ['weather', 'clock', 'sysinfo', 'fx', 'dates'];
 const specOf = (id) => (WIDGETS.includes(id) ? S()[id] : S().boxes.find((b) => b.id === id) || S().notes.find((n) => n.id === id));
 const kindOfCard = (id) => (WIDGETS.includes(id) ? id : S().boxes.some((b) => b.id === id) ? 'box' : 'note');
-const wanted = () => (S().cardsVisible ? [...S().boxes.map((b) => b.id), ...S().notes.map((n) => n.id), ...WIDGETS.filter((k) => S()[k].show)] : []);
+const shownBoxes = () => S().boxes.filter((b) => boxShown(b, (desktop.byBox[b.id] || []).length, desktop.problems.length));
+const wanted = () => (S().cardsVisible ? [...shownBoxes().map((b) => b.id), ...S().notes.map((n) => n.id), ...WIDGETS.filter((k) => S()[k].show)] : []);
 /** 换了显示器、分辨率后，卡片不能落在屏幕外 */
 function onScreen(s) { const a = screen.getDisplayMatching({ x: s.x, y: s.y, width: s.w, height: s.h }).workArea; const w = Math.min(s.w, a.width), h = Math.min(s.h, a.height); return { x: Math.round(Math.min(Math.max(s.x, a.x), a.x + a.width - w)), y: Math.round(Math.min(Math.max(s.y, a.y), a.y + a.height - h)), width: w, height: h }; }
 const HEAD = 38;
@@ -142,7 +144,7 @@ function readDesktop() {
   const { items, problems } = listDesktop(desktopDirs()); if (!SHOTS) items.unshift(...shellItems(win32.shellHidden, (s) => shellNames.get(s.key) || t(s.key))); for (const it of items) it.id = idOf(it.file);
   const now = new Set(items.map((i) => i.file)); for (const k of iconCache.keys()) if (!now.has(k) || k.startsWith('::')) iconCache.delete(k); // 回收站的图标会随空、满变化
   const folders = {}; for (const b of S().boxes) if (b.category === 'folder') { const r = listDesktop([b.folder], { limit: FOLDER_LIMIT }); for (const it of r.items) { it.box = b.id; it.id = idOf(it.file); } items.push(...r.items); folders[b.id] = { problem: r.problems[0]?.code || null, more: r.more }; }
-  itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, folders, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); applyIcons(); watchFolders();
+  itemsById = new Map(items.map((i) => [i.id, i])); desktop = { items, problems, folders, byBox: assign(items, S().boxes, S().overrides) }; push({ type: 'desktop' }); syncCards(); watchFolders(); // 空着不显示的盒子来了文件要马上回来
 }
 /** 文件夹盒子的文件夹也盯着；盒子加了、删了、换了文件夹就重挂。监听不到的（网络盘等）靠 5 分钟一次的重读 */
 const folderWatch = new Map(); function watchFolders() {
@@ -253,6 +255,8 @@ const api = {
     const dir = path.resolve(r.filePaths[0]), why = folderProblem(dir, { desktops: desktopDirs(), boxes: S().boxes.filter((x) => x !== b) }); if (why) { await ask(w, { type: 'info', message: t(`folderErr${why}`), detail: dir, buttons: [t('ok')] }); return { error: why }; }
     b.folder = dir; b.active = null; store.touch(); readDesktop(); return { ok: true }; },
   /** 移除文件夹盒子：只去掉盒子，文件夹和文件不动；那个文件夹里文件的分组记录一起清掉 */
+  boxHideEmpty({ id, value }) { const b = boxById(id); if (b.category === 'folder') throw new Error('BAD_ARG'); b.hideEmpty = !!value; store.touch(); syncCards(); return { ok: true, shown: boxShown(b, (desktop.byBox[id] || []).length, desktop.problems.length) }; },
+  boxList() { return S().boxes.filter((b) => b.category !== 'folder').map((b) => ({ id: b.id, title: boxTitle(b), hideEmpty: !!b.hideEmpty, n: (desktop.byBox[b.id] || []).length })); },
   async removeBox({ id }, w) { const b = boxById(id); if (b.category !== 'folder') throw new Error('BAD_ARG');
     const r = await ask(w, { type: 'question', message: t('folderRemoveQ', { b: boxTitle(b) }), detail: `${t('folderRemoveD')}\n\n${b.folder}`, buttons: [t('folderRemove'), t('cancel')], defaultId: 1, cancelId: 1 }); if (r.response !== 0) return { cancelled: true };
     for (const it of desktop.byBox[id] || []) delete S().groupOf[it.file]; S().boxes = S().boxes.filter((x) => x !== b); store.touch(); readDesktop(); syncCards(); return { ok: true }; },

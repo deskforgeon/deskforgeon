@@ -9,6 +9,7 @@ import { targets, scan, clean } from '../src/core/cleanup.mjs';
 import { presetGroups, missingPresets, viewOf, place, removeGroup } from '../src/core/groups.mjs';
 import { arrange, untouched, CARD, grid, heightFor } from '../src/core/layout.mjs';
 import { iconStep, iconDone } from '../src/core/icons.mjs';
+import { boxShown } from '../src/core/boxes.mjs';
 import { migrate, defaultAutostart } from '../src/core/migrate.mjs';
 import { selftestAllowed } from '../src/core/selftest-guard.mjs';
 import { clockAt, diffText, findCities, CITIES, validTz, tidyNames } from '../src/ui/clock.mjs';
@@ -87,7 +88,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.ok(l[0].h === CARD.h || l[0].h === heightFor(2));
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 14); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 15); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -192,7 +193,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 14);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 15);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -398,7 +399,7 @@ test('日子：检查界面送来的内容', () => {
   assert.deepEqual(C({ name: '中秋', kind: 'yearly', cal: 'chinese', m: '8', d: '15', y: '', lead: 3, junk: 1 }), { id: null, name: '中秋', kind: 'yearly', lead: 3, notify: true, cal: 'chinese', m: 8, d: 15, leap: false, y: null });
   assert.equal(C({ name: 'x', kind: 'since', date: '2026-01-01', lead: 7 }).lead, 0);
 });
-test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 14); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 15); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
 
 import * as HOL from '../src/core/holidays.mjs';
 test('节气、传统节日：香港天文台表；除夕是正月初一的前一天', () => {
@@ -443,13 +444,13 @@ test('待办清单：文字和清单来回切不丢东西；完成的沉底；�
   assert.deepEqual(NT.ordered(items).map((x) => x.text), ['买菜', '写周报', '打电话', '交房租', '取快递']);
   assert.throws(() => NT.cleanItems([{ id: 'a' }, { id: 'a' }])); assert.throws(() => NT.cleanItems([{ id: '../x' }])); assert.throws(() => NT.cleanItems('x')); assert.equal(NT.cleanItems([{ id: 'a', text: 'x'.repeat(900), done: 1 }])[0].text.length, NT.MAX_TEXT);
 });
-test('migrate: 第 13 版便签有 kind、items，文字不动', () => { const s = { version: 12, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], dates: { items: [] } }; assert.equal(migrate(s), true); assert.equal(s.version, 14); assert.equal(s.notes[0].kind, 'text'); assert.deepEqual(s.notes[0].items, []); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 13 版便签有 kind、items，文字不动', () => { const s = { version: 12, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], dates: { items: [] } }; assert.equal(migrate(s), true); assert.equal(s.version, 15); assert.equal(s.notes[0].kind, 'text'); assert.deepEqual(s.notes[0].items, []); assert.equal(s.notes[0].text, '留着'); });
 test('开机启动缺省开：新装的打开一次，之后只听用户的；已经在用的升级后照旧；没开成下次再试', () => {
   const calls = []; const set = (ok) => (on) => { calls.push(on); return ok; };
   const fresh = { autostartInit: false }; assert.equal(defaultAutostart(fresh, set(true)), true); assert.deepEqual(calls, [true]); assert.equal(fresh.autostartInit, true);
   assert.equal(defaultAutostart(fresh, set(true)), false); assert.equal(calls.length, 1); // 用户关掉后再启动，不会又打开
   const fail = { autostartInit: false }; assert.equal(defaultAutostart(fail, set(false)), false); assert.equal(fail.autostartInit, false); // 系统不让开：不记成已办，下次启动再试
-  const old = { version: 13, boxes: [], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 14); assert.equal(old.autostartInit, true); calls.length = 0; assert.equal(defaultAutostart(old, set(true)), false); assert.deepEqual(calls, []);
+  const old = { version: 13, boxes: [], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 15); assert.equal(old.autostartInit, true); calls.length = 0; assert.equal(defaultAutostart(old, set(true)), false); assert.deepEqual(calls, []);
 });
 test('桌面图标：Windows 自己又显示出来就再藏；用户在 Windows 菜单里切过就不对着干；资源管理器重启后的新窗口照藏；不要藏时还回去', () => {
   const st = { hidden: 0 }; const step = (o) => { const a = iconStep(st, { want: true, list: 7, shown: true, reg: 0, ...o }); if (a) iconDone(st, a, o.list ?? 7); return a; };
@@ -459,6 +460,11 @@ test('桌面图标：Windows 自己又显示出来就再藏；用户在 Windows 
   assert.equal(step({ list: 9, shown: true }), 'hide'); assert.equal(step({ list: 9, shown: true }), 'hide'); // 新窗口照藏，之后又会跟着 Windows 再藏
   assert.equal(step({ want: false, list: 9 }), 'show'); assert.equal(st.hidden, 0); assert.equal(step({ want: false, list: 9 }), null);
   assert.equal(step({ list: 0, shown: false }), null); // 没有图标窗口（资源管理器没起来）
+});
+test('空着不显示的盒子：空着才不显示，来了文件、读不了桌面时照样显示；没选的照旧显示；旧设置升级后都显示；排整齐时不占格子', () => {
+  assert.equal(boxShown({ hideEmpty: false }, 0, 0), true); assert.equal(boxShown({ hideEmpty: true }, 0, 0), false); assert.equal(boxShown({ hideEmpty: true }, 1, 0), true); assert.equal(boxShown({ hideEmpty: true }, 0, 1), true);
+  const old = { version: 14, boxes: [{ id: 'images' }], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 15); assert.equal(old.boxes[0].hideEmpty, false);
+  const s = { boxes: ['apps', 'images'].map((id) => ({ id })), notes: [] }; const img = s.boxes[1]; img.x = 5; img.y = 6; arrange(s, { x: 0, y: 0, width: 1920, height: 1032 }, new Set([img])); assert.deepEqual([img.x, img.y], [5, 6]); assert.ok(s.boxes[0].x > 0);
 });
 test('文件夹盒子：文件夹里的只在自己的盒子；桌面上的不进去、它的也不出来；不能是桌面本身、不能重复；只列前 1000 个；删除只认它自己的文件夹', async () => {
   const d = fs.mkdtempSync(path.join(os.tmpdir(), 'dfg-fb-')), desk = path.join(d, 'desk'), f = path.join(d, 'work'); fs.mkdirSync(desk); fs.mkdirSync(f);

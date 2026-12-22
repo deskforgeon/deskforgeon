@@ -79,3 +79,4 @@ button:focus-visible,input:focus-visible,[tabindex]:focus-visible{outline:2px so
 .todo-r.done .tx{text-decoration:line-through;color:var(--dim)}.todo-r .mini{width:22px;height:22px;opacity:0;color:var(--dim)}.todo-r:hover .mini,.todo-r:focus-within .mini{opacity:.8}.todo-r.moving{background:rgba(0,0,0,.08)}
 .todo-add{display:block;width:100%;padding:3px 0 3px 38px;margin-bottom:6px}.todo-add::placeholder{color:var(--dim)}.todo-l+.todo-add{border-bottom:1px solid var(--line)}.todo-clear{display:block;margin:4px 0 0 32px;font-size:12px}
 .folderbox .head .name::before{content:"";display:inline-block;width:11px;height:8px;margin:0 6px 1px 0;border:1.5px solid var(--teal);border-top-width:3px;border-radius:2px;vertical-align:middle;opacity:.85}
+.msg .hideempty{display:block;margin:10px auto 0;font-size:12px}

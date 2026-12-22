@@ -378,6 +378,19 @@ export async function run({ upd, sys, hooks, gate, unbury, httpText, sourcesFor,
     } finally { for (const x of saved) Object.assign(x.c, { x: x.x, y: x.y, w: x.w, h: x.h }); for (const [id, w] of cards) { const c = spec(id); if (c && !w.isDestroyed()) w.setBounds({ x: c.x, y: c.y, width: c.w, height: c.h }); } store.touch(); r.settled = await until(async () => (await js(cards.get('apps'), 'document.querySelector(".body.rows")?.style.maxHeight')) === '255px', 5000); await sleep(1500); } /* 等卡片按原来的大小排好再交给下一项（2026-12-21：不等时 W11 的连切五次偶尔超时） */
     return { pass: r.cards === 11 && r.sizes.every((z) => Math.abs(Number(z.split('x')[1]) - heightFor(2)) <= 2) && Math.max(...r.sizes.map((z) => Number(z.split('x')[0]))) - Math.min(...r.sizes.map((z) => Number(z.split('x')[0]))) <= 2 /* 缩放的屏幕上 Windows 换算会差一两个像素 */ && r.inside && r.overlap === 0 && r.rows === '170px', ...r };
   });
+  await check('W33', '空着的盒子不显示（用户 2026-12-22）：把图片盒的文件都挪走，盒子里出「空着时不显示这个盒子」，用鼠标点了盒子就没了、设置里记下；挪回一个图片，盒子 5 秒内自己回来', async () => {
+    const r = {}; let step = 'start'; const all = async () => { const v = await api.box({ id: 'images' }); return v.items.map((i) => i.id); };
+    store.data.boxes.find((b) => b.id === 'images').active = null; const ids = await all(); r.had = ids.length;
+    try {
+      step = 'empty'; await api.assign({ ids, box: 'other' }); const w = cards.get('images');
+      r.button = await until(() => js(w, '!!document.querySelector(".hideempty")'), 5000);
+      const xy = await js(w, '(() => { const q = document.querySelector(".hideempty").getBoundingClientRect(); return [Math.round(q.left + q.width / 2), Math.round(q.top + q.height / 2)]; })()'); step = 'click';
+      w.webContents.sendInputEvent({ type: 'mouseDown', x: xy[0], y: xy[1], button: 'left', clickCount: 1 }); await sleep(60); w.webContents.sendInputEvent({ type: 'mouseUp', x: xy[0], y: xy[1], button: 'left', clickCount: 1 });
+      r.gone = await until(() => !cards.has('images'), 4000); r.saved = store.data.boxes.find((b) => b.id === 'images').hideEmpty === true; r.listed = api.boxList().find((b) => b.id === 'images')?.hideEmpty === true;
+      step = 'back'; await api.assign({ ids: [ids[0]], box: 'images' }); r.back = await until(() => cards.has('images') && cards.get('images').isVisible(), 5000);
+    } catch (e) { r.error = `${step}: ${e.message}`; } finally { api.boxHideEmpty({ id: 'images', value: false }); await api.assign({ ids, box: 'images' }); await until(() => cards.has('images'), 5000); }
+    r.restored = (await all()).length === r.had; return { pass: r.had > 0 && r.button === true && r.gone === true && r.saved && r.listed && r.back === true && r.restored, ...r };
+  });
   await check('W11', '缺省就替换系统图标；Windows 自己又把图标显示出来时 2 秒内再藏起来；关卡片、关设置、正常退出时都还回来', async () => {
     const r = {}; const vis = win32.iconsVisible; const flip = async (v) => { store.data.cardsVisible = v; syncCards(); }; try {
       gate.open = true; applyIcons(); r.hidden = vis() === false; await flip(false); r.cardsOff = await until(() => vis() === true, 5000); await flip(true); r.cardsOn = await until(() => vis() === false, 15000);
