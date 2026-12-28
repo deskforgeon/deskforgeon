@@ -44,6 +44,17 @@ const SetWinEventHook = u.func('intptr_t __stdcall SetWinEventHook(uint min, uin
 export function onForeground(f) { const cb = koffi.register((hook, ev, h) => { try { f(num(h)); } catch { /* 回调里不能抛 */ } }, koffi.pointer(WinEventProc)); return num(SetWinEventHook(3 /* EVENT_SYSTEM_FOREGROUND */, 3, 0, cb, 0, 0, 0)) !== 0 && num(SetWinEventHook(0x16 /* MINIMIZESTART */, 0x17 /* MINIMIZEEND：Win+D 回来时前台可能不变，靠这个 */, 0, cb, 0, 0, 0)) !== 0; }
 /** 桌面本身（显示桌面时它在前台：这时卡片露出来是对的） */
 export const isDesktop = (h) => ['Progman', 'WorkerW'].includes(cls(h));
+/** 双击桌面空白处用的：左键（左右键对调时是右键）按着没有、上次问以来按过没有、鼠标在哪 */
+const PT = koffi.struct('DFG_POINT', { x: 'int', y: 'int' });
+const GetAsyncKeyState = u.func('int16 __stdcall GetAsyncKeyState(int k)'), GetSystemMetrics = u.func('int __stdcall GetSystemMetrics(int i)'), GetDoubleClickTime = u.func('uint __stdcall GetDoubleClickTime()');
+const GetCursorPos = u.func('bool __stdcall GetCursorPos(_Out_ DFG_POINT *p)'), WindowFromPoint = u.func('intptr_t __stdcall WindowFromPoint(DFG_POINT p)'), GetAncestor = u.func('intptr_t __stdcall GetAncestor(intptr_t h, uint f)');
+const SendMessageTimeoutW = u.func('intptr_t __stdcall SendMessageTimeoutW(intptr_t h, uint m, uintptr_t w, intptr_t l, uint flags, uint ms, _Out_ uintptr_t *res)');
+export const clickMetrics = () => ({ ms: GetDoubleClickTime(), dx: Math.max(1, GetSystemMetrics(36) / 2), dy: Math.max(1, GetSystemMetrics(37) / 2) });
+export function mouse() { const p = {}; GetCursorPos(p); const k = GetAsyncKeyState(GetSystemMetrics(23 /* SM_SWAPBUTTON */) ? 2 : 1); return { x: p.x, y: p.y, down: (k & 0x8000) !== 0, hit: (k & 1) !== 0 }; }
+/** 这一点上最上面的是不是桌面（不是卡片、任务栏、别的窗口） */
+export function desktopAt(x, y) { const h = num(WindowFromPoint({ x, y })); return !!h && ['SysListView32', 'SHELLDLL_DefView', 'Progman', 'WorkerW'].includes(cls(h)) && isDesktop(num(GetAncestor(h, 2 /* GA_ROOT */))); }
+/** 桌面上选中了几个图标；图标没显示就是 0，问不到是 -1。点在图标上就会选中它，点空白处会清掉，所以不用去读资源管理器的内存（那样会被安全软件拦） */
+export function selectedIcons() { const l = iconList(); if (!l || !IsWindowVisible(l)) return 0; const r = [0]; return num(SendMessageTimeoutW(l, 0x1032 /* LVM_GETSELECTEDCOUNT */, 0, 0, 2 /* SMTO_ABORTIFHUNG */, 200, r)) ? num(r[0]) : -1; }
 const cls = (h) => { const b = new Uint16Array(128); const n = GetClassNameW(h, b, 128); return String.fromCharCode(...b.subarray(0, n)); };
 /** 在这张卡片下面的、可见的、没最小化的普通窗口（应当没有）。同样挂在桌面名下的不算：别的桌面小工具、另开的一份本程序，谁上谁下无所谓，否则会互相往下压 */
 export function visibleBelow(win, own) {

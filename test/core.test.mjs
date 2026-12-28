@@ -5,10 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { Store } from '../src/core/store.mjs';
 import { categoryOf, listDesktop, assign, shellItems } from '../src/core/desktop.mjs';
-import { targets, scan, clean } from '../src/core/cleanup.mjs';
+import { targets, scan, clean, scrubLogs, onDisk } from '../src/core/cleanup.mjs';
+import { Tree, protectedBy, oldInstallers } from '../src/core/space.mjs';
 import { presetGroups, missingPresets, viewOf, place, removeGroup } from '../src/core/groups.mjs';
 import { arrange, untouched, CARD, grid, heightFor } from '../src/core/layout.mjs';
 import { iconStep, iconDone } from '../src/core/icons.mjs';
+import { doubleClick } from '../src/core/dblclick.mjs';
+import { keyOf, switchScreens, crowds, MAX_LAYOUTS } from '../src/core/screens.mjs';
+import { saveBackup, listBackups, readBackup, toExport, parseExport, restored, KEEP } from '../src/core/backup.mjs';
 import { boxShown } from '../src/core/boxes.mjs';
 import { migrate, defaultAutostart } from '../src/core/migrate.mjs';
 import { selftestAllowed } from '../src/core/selftest-guard.mjs';
@@ -88,7 +92,7 @@ test('layout: 各种屏幕上都一样大、不重叠、不出屏；调过大小
     const s = state(1); arrange(s, { x: 0, y: 0, width, height }); const l = cards(s); assert.equal(new Set(l.map((c) => `${c.w}x${c.h}`)).size, 1); assert.ok(l[0].w >= 290, `${width}: ${l[0].w}`); assert.ok(l[0].h === CARD.h || l[0].h === heightFor(2));
     for (const a of l) { assert.ok(a.x >= 0 && a.y >= 0 && a.x + a.w <= width && a.y + a.h <= height, `${width} 出屏`); for (const b of l) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, `${width} 重叠`); }
   }
-  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 15); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
+  const s = state(1); migrate(s, { x: 0, y: 0, width: 2560, height: 1392 }); assert.equal(s.clock.w, CARD.w); assert.equal(s.version, 16); assert.equal(s.update.mode, 'auto'); assert.ok(s.update.bucket >= 0 && s.update.bucket < 100); assert.equal(s.sysinfo.w, CARD.w); assert.equal(s.sysinfo.show, true);
   const all9 = [...cards(s), s.sysinfo]; for (const a of all9) for (const b of all9) assert.ok(a === b || a.x + a.w <= b.x || b.x + b.w <= a.x || a.y + a.h <= b.y || b.y + b.h <= a.y, '升级后系统信息卡片压在别的卡片上');
   const mine = state(1); mine.boxes[0].w = 500; assert.equal(untouched(mine), false); migrate(mine, { x: 0, y: 0, width: 2560, height: 1392 }); assert.deepEqual([mine.boxes[0].w, mine.clock.w], [500, 340]);
 });
@@ -130,13 +134,54 @@ async function setup() {
 }
 test('cleanup: 只删勾选的；联接点不跟；Cookie、历史、密码不碰；释放量等于核对过的', async () => {
   const x = await setup(); const s = await scan(x.list, { now: FUTURE });
-  assert.equal(s.targets.find((t) => t.id === 'temp').bytes, 1500);
+  const want = [path.join(x.temp, 'old.tmp'), path.join(x.temp, 'sub', 'b.log')].reduce((n, f) => n + onDisk(fs.lstatSync(f)), 0); assert.equal(s.targets.find((t) => t.id === 'temp').bytes, want);
   const r = await clean(s, ['temp'], { journalFile: x.journalFile });
-  assert.equal(r.deleted, 2); assert.equal(r.freed, 1500); assert.equal(r.mismatches, 0);
+  assert.equal(r.deleted, 2); assert.equal(r.freed, want); assert.equal(r.mismatches, 0);
   assert.ok(fs.existsSync(path.join(x.outside, 'precious.txt'))); assert.ok(fs.existsSync(path.join(x.U, 'Default', 'Cache', 'Cache_Data', 'f_1')), '没勾的不删');
   const r2 = await clean(s, ['chrome'], { journalFile: x.journalFile }); assert.equal(r2.deleted, 1);
   for (const n of ['Cookies', 'History', 'Login Data']) assert.ok(fs.existsSync(path.join(x.U, 'Default', n)));
-  const j = fs.readFileSync(x.journalFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); assert.equal(j[0].kind, 'intent');
+  const j = fs.readFileSync(x.journalFile, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); assert.equal(j[0].kind, 'intent'); assert.equal(j[0].files, 2);
+  const raw = fs.readFileSync(x.journalFile, 'utf8'); for (const n of ['old.tmp', 'b.log', 'f_1', 'Temp', x.L]) assert.ok(!raw.includes(n), `记录里不能有 ${n}`);
+});
+test('cleanup: 释放量按实际占用算：稀疏文件占多少算多少，还有别的硬链接的不算；磁盘前后也量', async () => {
+  const x = await setup(); const sp = path.join(x.temp, 'sparse.bin'); fs.closeSync(fs.openSync(sp, 'w')); fs.truncateSync(sp, 50e6); const h = put(path.join(x.temp, 'hard.bin'), 'h'.repeat(9000)); fs.linkSync(h, path.join(x.outside, 'other-name.bin'));
+  assert.equal(onDisk({ size: 50e6, blocks: 0, nlink: 1 }), 0); assert.equal(onDisk({ size: 9000, blocks: 24, nlink: 2 }), 0); assert.equal(onDisk({ size: 9000, blocks: 24, nlink: 1 }), 12288); assert.equal(onDisk({ size: 7 }), 7);
+  const s = await scan(x.list, { now: FUTURE }); const temp = s.targets.find((t) => t.id === 'temp'); assert.equal(temp.files.length, 4); assert.equal(temp.files.find((f) => f.p === h).bytes, 0); assert.ok(temp.bytes < 5e6 || process.platform === 'win32'); // Windows 上 truncate 出来的文件不是稀疏的
+  let k = 0; const r = await clean(s, ['temp'], { journalFile: x.journalFile, statfs: async () => ({ bavail: k++ ? 150 : 100, bsize: 10 }) }); assert.equal(r.deleted, 4); assert.deepEqual(r.disk.map((d) => [d.before, d.after]), [[1000, 1500]]); assert.ok(fs.existsSync(path.join(x.outside, 'other-name.bin')));
+});
+test('cleanup: 多出来的软件只列缓存目录；聊天数据、登录、设置不在任何一项里', async () => {
+  const L = tmp(), R = path.join(L, 'Roaming'); const cache = [], keep = [];
+  const c = (...p) => cache.push(put(path.join(...p), 'c')), k = (...p) => keep.push(put(path.join(...p), 'k'));
+  c(L, 'D3DSCache', 'a', 'x.bin'); c(L, 'AMD', 'DxCache', 'x'); k(L, 'AMD', 'CN', 'gmdb.blb'); c(L, 'Mozilla/Firefox/Profiles/p.default/cache2/entries/A'); k(L, 'Mozilla/Firefox/Profiles/p.default/thumbnails/a.png'); k(R, 'Mozilla/Firefox/Profiles/p.default/logins.json');
+  const B = path.join(L, 'BraveSoftware/Brave-Browser/User Data'); c(B, 'Profile 1/Code Cache/js/x'); c(B, 'ShaderCache/data_1'); k(B, 'Profile 1/Cookies'); k(B, 'Profile 1/Service Worker/x'); k(B, 'Local State');
+  const X = path.join(R, 'Tencent/xwechat'); c(X, 'log/a.xlog'); c(X, 'crashinfo/records/r'); c(X, 'radium/web/profiles/multitab_1/Cache/Cache_Data/f_1'); k(X, 'radium/web/profiles/multitab_1/Local Storage/l'); k(X, 'login/me/key'); k(X, 'config/c.ini'); k(L, 'Documents/xwechat_files/wxid/msg/m.db');
+  c(R, 'Code/CachedExtensionVSIXs/e'); c(R, 'Code/logs/x/l.log'); k(R, 'Code/User/settings.json'); k(R, 'Code/Backups/b'); k(R, 'Code/User/History/h'); c(R, 'discord/Cache/Cache_Data/f'); k(R, 'discord/Local Storage/leveldb/t'); c(L, 'npm-cache/_cacache/i'); c(L, 'pip/cache/w'); k(L, 'npm-cache/_npx/n');
+  const list = await targets({ localAppData: L, appData: R }); assert.deepEqual(list.map((t) => t.id).sort(), ['brave', 'discord', 'firefox', 'packages', 'shader', 'vscode', 'wechat']); assert.equal(list.find((t) => t.id === 'packages').on, false); assert.ok(list.every((t) => t.group));
+  const s = await scan(list, { now: FUTURE, running: new Set(['weixin.exe']) }); assert.equal(s.targets.find((t) => t.id === 'wechat').blocked, 'APP_RUNNING'); assert.deepEqual(s.targets.flatMap((t) => t.files.map((f) => f.p)).sort(), cache.map((f) => fs.realpathSync(f)).sort());
+  await clean(s, s.targets.map((t) => t.id), { journalFile: path.join(L, 'j', 'c.jsonl') }); assert.ok(cache.every((f) => !fs.existsSync(f))); assert.ok(keep.every((f) => fs.existsSync(f)));
+});
+test('cleanup: 旧版记录里的路径去掉，数目留着；别的记录不动', async () => {
+  const d = tmp(); const f = put(path.join(d, 'clean-2026-12-18.jsonl'), ['{"t":"T","kind":"intent","target":"temp","files":[["C:\\\\U\\\\秘密.tmp",5],["C:\\\\U\\\\b",7]]}', '{"t":"T","kind":"not-deleted","p":"C:\\\\U\\\\b","code":"IN_USE"}', '{"t":"T","kind":"report","deleted":1}', '{"kind":"intent","files":[["C:\\\\U\\\\断'].join('\n'));
+  const other = put(path.join(d, 'trash-2026-12-18.jsonl'), '{"files":[["x",1]]}\n'); assert.equal(await scrubLogs(d), 1); const raw = fs.readFileSync(f, 'utf8'); assert.ok(!/秘密|C:|断/.test(raw)); const j = raw.trim().split('\n').map((l) => JSON.parse(l));
+  assert.deepEqual([j[0].files, j[0].bytes, j[1].code, j[2].deleted, j[3].kind], [2, 12, 'IN_USE', 1, 'unreadable']); assert.equal(fs.readFileSync(other, 'utf8'), '{"files":[["x",1]]}\n'); assert.equal(await scrubLogs(d), 0); assert.equal(await scrubLogs(path.join(d, 'none')), 0);
+});
+test('space: 大小逐层加上去；硬链接只算一次；链接不跟；读不了的数出来；移走的减掉', () => {
+  const P = path.posix; const D = (name, o = {}) => ({ name, dir: true, bytes: 0, ...o }), F = (name, bytes, id, o = {}) => ({ name, bytes, id, dir: false, mtimeMs: 1, ...o });
+  const fake = { '/': [D('a'), D('b'), D('locked'), D('link', { skip: true }), F('r.bin', 5, 1)], '/a': [D('deep'), F('x', 100, 2)], '/a/deep': [F('big', 900, 3), F('same-as-x', 100, 2)], '/b': [F('y', 50, 4), F('far', 7, 9e6)], '/link': [F('no', 1e9, 99)] }; const read = (d) => fake[d] || null;
+  const t = new Tree('/', { P, top: 3 }); while (!t.step(read, 0)); assert.equal(t.total, 1062); assert.equal(t.bytes[0], 1062); assert.equal(t.files[0], 5); assert.equal(t.unread, 1); assert.deepEqual(t.top.map((x) => x.path), ['/a/deep/big', '/a/x', '/b/y']);
+  const l = t.list('/', read); assert.deepEqual(l.items.map((x) => [x.name, x.bytes, !!x.unread]).filter((x) => x[0] !== 'a'), [['b', 57, false], ['r.bin', 5, false], ['locked', 0, true]]); assert.equal(l.parent, null); assert.equal(t.list('/a/deep', read).parent, '/a'); assert.equal(t.list('/zzz', read), null); const one = t.list('/', read, 1); assert.equal(one.more, 3); assert.equal(one.moreBytes, 62);
+  assert.deepEqual(t.list('/a/deep', read).items.map((x) => [x.name, x.shared]), [['big', false], ['same-as-x', true]]); assert.equal(t.largest(3)[1].shared, true); assert.equal('id' in t.largest(1)[0], false); const a = t.bytes[t.find('/a')]; t.forget('/a/deep/big', 900); assert.equal(t.bytes[t.find('/a')], a - 900); assert.equal(t.bytes[0], 162); assert.ok(!t.top.some((x) => x.path === '/a/deep/big')); t.forget('/b'); assert.equal(t.bytes[0], 105); assert.equal(t.find('/b'), -1);
+});
+test('space: 系统、程序、软件数据、别人的、整个文档夹都不许移走；自己的文件可以', () => {
+  const env = { home: 'C:\\Users\\me', users: 'C:\\Users', system: ['C:\\Windows', 'C:\\Program Files', 'E:\\Tools\\Win'], known: ['C:\\Users\\me\\Desktop', 'D:\\Docs'], own: ['D:\\Data\\Deskforgeon', 'D:\\App'] };
+  const is = (p, r) => assert.equal(protectedBy(p, env), r, p);
+  for (const p of ['C:\\', 'D:\\', 'C:\\Windows\\Temp\\x', 'c:\\WINDOWS', 'C:\\hiberfil.sys', 'C:\\pagefile.sys', 'D:\\$RECYCLE.BIN\\x', 'D:\\System Volume Information', 'D:\\Program Files\\Game', 'C:\\ProgramData\\x', 'D:\\WindowsApps\\x', 'E:\\Tools\\Win\\a', 'C:\\Users\\me\\NTUSER.DAT', 'C:\\Users\\me\\Downloads\\..\\..\\..\\Windows\\x']) is(p, 'SYSTEM');
+  is('C:\\Users\\me\\AppData\\Local\\x', 'APPDATA'); is('C:\\Users\\me\\AppData', 'APPDATA'); is('C:\\Users\\you\\a.zip', 'OTHER'); is('C:\\Users\\Public\\a', 'OTHER'); is('C:\\Users', 'FOLDER'); is('C:\\Users\\me', 'FOLDER'); is('C:\\Users\\me\\Desktop', 'FOLDER'); is('D:\\Docs', 'FOLDER'); is('E:\\Tools', 'FOLDER'); is('D:\\App\\x.dll', 'OWN'); is('D:\\Data', 'OWN');
+  for (const p of ['C:\\Users\\me\\Downloads\\a.iso', 'C:\\Users\\me\\Desktop\\a', 'D:\\Docs\\a', 'C:\\vcpkg', 'D:\\movies\\a.mkv', 'D:\\Data\\x', 'C:\\Users\\me\\AppDataBackup']) is(p, null);
+});
+test('space: 下载里的旧安装包：只看这一层、只列类型对且够旧的', async () => {
+  const d = tmp(); put(path.join(d, 'setup.EXE'), 'x'.repeat(9000)); put(path.join(d, 'a.zip')); put(path.join(d, '照片.jpg')); put(path.join(d, 'sub', 'b.msi'));
+  assert.deepEqual(await oldInstallers(d), []); assert.deepEqual((await oldInstallers(d, { now: FUTURE + 86400000 })).map((x) => x.name), ['setup.EXE', 'a.zip']); await assert.rejects(oldInstallers(path.join(d, 'none')));
 });
 test('cleanup: 新文件不列；扫描后变过的、中途换成联接点的不删', async () => {
   const x = await setup(); const fresh = await scan(x.list); assert.equal(fresh.targets.find((t) => t.id === 'temp').files.length, 0); assert.equal(fresh.targets.find((t) => t.id === 'temp').recent, 2);
@@ -193,7 +238,7 @@ test('weather: 数据先查再用；同一城市同时只发一个请求', async
   const failed = once('c3', async () => { throw new Error('x'); }); await assert.rejects(failed); assert.equal(await once('c3', async () => 'ok'), 'ok', '失败了也不卡住');
 });
 test('migrate: 语言代码 zh 改成 zh-CN，别的不动', () => {
-  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 15);
+  const s = { version: 4, lang: 'zh', boxes: [], notes: [] }; assert.equal(migrate(s), true); assert.equal(s.lang, 'zh-CN'); assert.equal(s.version, 16);
   const e = { version: 4, lang: 'en', boxes: [], notes: [] }; migrate(e); assert.equal(e.lang, 'en');
 });
 test('selftest: 没有造出来的目录和沙盒键就不许跑', () => {
@@ -399,7 +444,7 @@ test('日子：检查界面送来的内容', () => {
   assert.deepEqual(C({ name: '中秋', kind: 'yearly', cal: 'chinese', m: '8', d: '15', y: '', lead: 3, junk: 1 }), { id: null, name: '中秋', kind: 'yearly', lead: 3, notify: true, cal: 'chinese', m: 8, d: 15, leap: false, y: null });
   assert.equal(C({ name: 'x', kind: 'since', date: '2026-01-01', lead: 7 }).lead, 0);
 });
-test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 15); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 11、12 版加日子卡片（周、月视图），别的不动', () => { const s = { version: 10, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], fx: { show: true } }; assert.equal(migrate(s), true); assert.equal(s.version, 16); assert.equal(s.dates.show, true); assert.deepEqual(s.dates.items, []); assert.equal(s.dates.view, 'list'); assert.equal(s.dates.holidays, 'auto'); assert.equal(s.notes[0].text, '留着'); });
 
 import * as HOL from '../src/core/holidays.mjs';
 test('节气、传统节日：香港天文台表；除夕是正月初一的前一天', () => {
@@ -444,13 +489,13 @@ test('待办清单：文字和清单来回切不丢东西；完成的沉底；�
   assert.deepEqual(NT.ordered(items).map((x) => x.text), ['买菜', '写周报', '打电话', '交房租', '取快递']);
   assert.throws(() => NT.cleanItems([{ id: 'a' }, { id: 'a' }])); assert.throws(() => NT.cleanItems([{ id: '../x' }])); assert.throws(() => NT.cleanItems('x')); assert.equal(NT.cleanItems([{ id: 'a', text: 'x'.repeat(900), done: 1 }])[0].text.length, NT.MAX_TEXT);
 });
-test('migrate: 第 13 版便签有 kind、items，文字不动', () => { const s = { version: 12, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], dates: { items: [] } }; assert.equal(migrate(s), true); assert.equal(s.version, 15); assert.equal(s.notes[0].kind, 'text'); assert.deepEqual(s.notes[0].items, []); assert.equal(s.notes[0].text, '留着'); });
+test('migrate: 第 13 版便签有 kind、items，文字不动', () => { const s = { version: 12, lang: 'zh-CN', boxes: [], notes: [{ id: 'n1', text: '留着' }], dates: { items: [] } }; assert.equal(migrate(s), true); assert.equal(s.version, 16); assert.equal(s.notes[0].kind, 'text'); assert.deepEqual(s.notes[0].items, []); assert.equal(s.notes[0].text, '留着'); });
 test('开机启动缺省开：新装的打开一次，之后只听用户的；已经在用的升级后照旧；没开成下次再试', () => {
   const calls = []; const set = (ok) => (on) => { calls.push(on); return ok; };
   const fresh = { autostartInit: false }; assert.equal(defaultAutostart(fresh, set(true)), true); assert.deepEqual(calls, [true]); assert.equal(fresh.autostartInit, true);
   assert.equal(defaultAutostart(fresh, set(true)), false); assert.equal(calls.length, 1); // 用户关掉后再启动，不会又打开
   const fail = { autostartInit: false }; assert.equal(defaultAutostart(fail, set(false)), false); assert.equal(fail.autostartInit, false); // 系统不让开：不记成已办，下次启动再试
-  const old = { version: 13, boxes: [], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 15); assert.equal(old.autostartInit, true); calls.length = 0; assert.equal(defaultAutostart(old, set(true)), false); assert.deepEqual(calls, []);
+  const old = { version: 13, boxes: [], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 16); assert.equal(old.autostartInit, true); calls.length = 0; assert.equal(defaultAutostart(old, set(true)), false); assert.deepEqual(calls, []);
 });
 test('桌面图标：Windows 自己又显示出来就再藏；用户在 Windows 菜单里切过就不对着干；资源管理器重启后的新窗口照藏；不要藏时还回去', () => {
   const st = { hidden: 0 }; const step = (o) => { const a = iconStep(st, { want: true, list: 7, shown: true, reg: 0, ...o }); if (a) iconDone(st, a, o.list ?? 7); return a; };
@@ -463,7 +508,7 @@ test('桌面图标：Windows 自己又显示出来就再藏；用户在 Windows 
 });
 test('空着不显示的盒子：空着才不显示，来了文件、读不了桌面时照样显示；没选的照旧显示；旧设置升级后都显示；排整齐时不占格子', () => {
   assert.equal(boxShown({ hideEmpty: false }, 0, 0), true); assert.equal(boxShown({ hideEmpty: true }, 0, 0), false); assert.equal(boxShown({ hideEmpty: true }, 1, 0), true); assert.equal(boxShown({ hideEmpty: true }, 0, 1), true);
-  const old = { version: 14, boxes: [{ id: 'images' }], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 15); assert.equal(old.boxes[0].hideEmpty, false);
+  const old = { version: 14, boxes: [{ id: 'images' }], notes: [] }; assert.equal(migrate(old), true); assert.equal(old.version, 16); assert.equal(old.boxes[0].hideEmpty, false);
   const s = { boxes: ['apps', 'images'].map((id) => ({ id })), notes: [] }; const img = s.boxes[1]; img.x = 5; img.y = 6; arrange(s, { x: 0, y: 0, width: 1920, height: 1032 }, new Set([img])); assert.deepEqual([img.x, img.y], [5, 6]); assert.ok(s.boxes[0].x > 0);
 });
 test('文件夹盒子：文件夹里的只在自己的盒子；桌面上的不进去、它的也不出来；不能是桌面本身、不能重复；只列前 1000 个；删除只认它自己的文件夹', async () => {
@@ -490,4 +535,31 @@ test('改名：快捷方式自己补扩展名，普通文件改了扩展名要�
   assert.deepEqual(renameTarget(D + '项目.v2', '项目.v3', true), { name: '项目.v3', extChanged: false });
   for (const [v, e] of [['', 'EMPTY'], ['  ', 'EMPTY'], ['a/b', 'BAD_CHAR'], ['a:b', 'BAD_CHAR'], ['x?', 'BAD_CHAR'], ['CON', 'RESERVED'], ['nul.txt', 'RESERVED'], ['a.', 'DOT_END'], ['报告.docx', 'SAME'], ['x'.repeat(256), 'TOO_LONG']]) assert.equal(renameTarget(D + '报告.docx', v, false).error, e, v);
   assert.equal(renameTarget(D + '记事本.lnk', '记事本', false).error, 'SAME');
+});
+
+test('双击桌面：同一处空白连按两下才算；太慢、太远、点在图标或窗口上、按住不放都不算；按得比取样快也认', () => {
+  const run = (l) => { const c = doubleClick({ ms: 500, dx: 4, dy: 4 }); return l.map(([t, down, o = {}]) => c.feed({ t, down, hit: false, x: 10, y: 10, blank: () => true, ...o })).filter(Boolean).length; };
+  assert.equal(run([[0, true], [25, false], [200, true], [225, false]]), 1); assert.equal(run([[0, true], [25, false], [600, true]]), 0); assert.equal(run([[0, true], [25, false], [200, true, { x: 30 }]]), 0);
+  assert.equal(run([[0, true], [25, true], [200, true]]), 0); assert.equal(run([[0, true, { blank: () => false }], [25, false], [200, true]]), 0); assert.equal(run([[0, true], [25, false], [100, true, { blank: () => false }], [125, false], [200, true]]), 0);
+  assert.equal(run([[0, false, { hit: true }], [25, false], [200, false, { hit: true }]]), 1); assert.equal(run([[0, true], [25, false], [150, true], [175, false], [300, true], [325, false]]), 1); // 三连击只算一次
+});
+test('屏幕：换了屏幕先记下原来的布局，见过的照原样还原；没见过的放得下就不动，会叠才排整齐；最多记几套', () => {
+  const D = (width, height, x = 0, scaleFactor = 1) => ({ bounds: { x, y: 0, width, height }, workArea: { x, y: 0, width, height: height - 48 }, scaleFactor });
+  const s = { boxes: [{ id: 'docs', x: 100, y: 100, w: 400, h: 300 }, { id: 'apps', x: 2000, y: 100, w: 400, h: 300 }], notes: [{ id: 'n1', x: 2000, y: 500, w: 400, h: 300 }], weather: { x: 600, y: 100, w: 400, h: 300 } }; const ids = ['docs', 'apps', 'n1', 'weather']; let n = 0;
+  const arrange = () => { n++; for (const [i, c] of [...s.boxes, ...s.notes, s.weather].entries()) Object.assign(c, { x: i * 300, y: 0, w: 290, h: 200 }); }; const go = (d) => switchScreens(s, d, { ids, arrange }); const pos = () => JSON.stringify([...s.boxes, ...s.notes, s.weather].map((c) => [c.x, c.y, c.w, c.h])); const home = pos();
+  const two = [D(1920, 1080), D(1920, 1080, 1920)], one = [D(1920, 1080)]; assert.equal(go(two), 'first'); assert.equal(go([...two].reverse()), 'same'); assert.equal(pos(), home);
+  assert.equal(go([D(1920, 1080), D(2560, 1440, 1920)]), 'kept'); assert.equal(pos(), home); assert.equal(go(two), 'restored');
+  s.boxes[1].x = 1500; s.boxes[1].y = 450; s.notes[0].x = 1950; s.notes[0].y = 400; const mine = pos(); assert.equal(crowds(s, one, ids), true); assert.equal(crowds(s, one, ['docs', 'apps']), false); assert.equal(go(one), 'arranged'); assert.equal(n, 1);
+  s.boxes[0].y = 333; const small = pos(); assert.equal(go(two), 'restored'); assert.equal(pos(), mine); assert.equal(go(one), 'restored'); assert.equal(pos(), small); assert.equal(n, 1); // 小屏上调过的也记得
+  s.notes.push({ id: 'n2', x: 5, y: 6, w: 7, h: 8 }); go(two); assert.deepEqual([s.notes[1].x, s.notes[1].w], [5, 7]); // 后来才有的卡片不丢
+  assert.equal(switchScreens(s, [], { ids, arrange }), 'same'); for (let i = 0; i < 20; i++) switchScreens(s, [D(3000 + i, 2000)], { ids, arrange, now: 1e12 + i }); assert.equal(Object.keys(s.layouts).length, MAX_LAYOUTS);
+  assert.notEqual(keyOf([D(1920, 1080)]), keyOf([D(1920, 1080, 0, 1.5)])); assert.equal(keyOf([D(1920, 1080)]), keyOf([{ ...D(1920, 1080), workArea: { x: 0, y: 0, width: 1800, height: 1080 } }]));
+});
+test('备份：一天一份、只留最近几份；升级前、恢复前强制存；导出再导入原样；坏文件、别的文件、更新版本的不收；这台电脑自己的设置不被换掉', () => {
+  const dir = path.join(tmp(), 'backups'); const s = { version: 16, boxes: [{ id: 'docs', category: 'docs', groups: [], x: 1, y: 2, w: 3, h: 4 }], notes: [{ id: 'n1', text: '买菜', items: [] }], weather: { cities: [] }, clock: { zones: [] }, update: { mode: 'off', bucket: 5 }, toldHide: true };
+  const at = (h) => new Date(2026, 11, 1, h); const a = saveBackup(dir, s, { now: at(8) }); assert.ok(a); assert.equal(saveBackup(dir, s, { now: at(20) }), null); assert.ok(saveBackup(dir, s, { now: at(20), force: true })); assert.ok(saveBackup(dir, s, { now: at(20), force: true })); assert.ok(saveBackup(dir, s, { now: at(48) }));
+  assert.deepEqual(readBackup(dir, a, 16), s); assert.throws(() => readBackup(dir, '../state.json', 16), /GONE/); for (let i = 3; i < 30; i++) saveBackup(dir, s, { now: at(24 * i) }); const l = listBackups(dir); assert.equal(l.length, KEEP); assert.ok(l[0].at > l[1].at); assert.equal(fs.readdirSync(dir).length, KEEP);
+  const text = toExport(s, '0.9.0'); assert.deepEqual(parseExport(text, 16), s); assert.throws(() => parseExport(text, 15), /NEWER/); assert.throws(() => parseExport('{', 16), /BAD/); assert.throws(() => parseExport('{"a":1}', 16), /BAD/);
+  for (const f of [(x) => { x.boxes = []; }, (x) => { x.boxes[0].x = 'a'; }, (x) => { x.notes = null; }, (x) => { x.notes[0].text = 5; }, (x) => { x.boxes[0].category = 'zzz'; }, (x) => { x.notes[0].id = 'docs'; }, (x) => { x.dates = { items: [1] }; }]) { const y = structuredClone(s); f(y); assert.throws(() => parseExport(toExport(y, 'x'), 16), /BAD/, String(f)); }
+  const r = restored(s, { update: { mode: 'auto', bucket: 9 } }); assert.deepEqual([r.update.bucket, r.toldHide, r.notes[0].text], [9, undefined, '买菜']);
 });

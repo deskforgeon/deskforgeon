@@ -36,6 +36,11 @@ execFileSync('powershell.exe', ['-NoProfile', '-Command', `$s=New-Object -ComObj
 // 垃圾清理：新文件、崩溃转储、浏览器缓存与不能碰的 Cookie；一个指向外面的联接点
 put('outside/precious.txt', 'keep'); put('clean/Temp/fresh.tmp', 'n'); put('clean/CrashDumps/a.dmp', 'd');
 const G = 'clean/Google/Chrome/User Data/Default'; put(`${G}/Cache/Cache_Data/f_1`, Buffer.alloc(3000000)); put(`${G}/Cookies`, 's');
+for (const f of ['D3DSCache/a/x.bin', 'Mozilla/Firefox/Profiles/p.default/cache2/entries/A', 'Mozilla/Firefox/Profiles/p.default/thumbnails/keep.png', 'Roaming/Tencent/xwechat/log/a.xlog', 'Roaming/Tencent/xwechat/config/keep.ini', 'Roaming/Code/logs/a.log', 'Roaming/Code/User/keep.json', 'npm-cache/_cacache/keep']) put(`clean/${f}`); // 名字里有 keep 的不该删（npm 缓存缺省不勾）
+// 空间分析：大文件、同一个文件的第二个硬链接、稀疏文件、指向外面的联接点、受保护的文件夹
+put('space/a/deep/big.bin', Buffer.alloc(3000000, 1)); fs.linkSync(path.join(T, 'space/a/deep/big.bin'), path.join(T, 'space/a/same.bin')); put('space/b/mid.bin', Buffer.alloc(1000000, 1)); put('space/keep/doc.txt'); put('space/downloads/old.zip', Buffer.alloc(5000, 1));
+const sparse = put('space/b/sparse.bin', ''); execFileSync('fsutil.exe', ['sparse', 'setflag', sparse], { stdio: 'pipe' }); fs.truncateSync(sparse, 200000000); execFileSync('fsutil.exe', ['sparse', 'setrange', sparse, '0', '200000000'], { stdio: 'pipe' });
+spawnSync('cmd.exe', ['/c', 'mklink', '/J', path.join(T, 'space', 'link'), path.join(T, 'outside')], { stdio: 'ignore' });
 spawnSync('cmd.exe', ['/c', 'mklink', '/J', path.join(dirs.clean, 'Temp', 'link'), path.join(T, 'outside')], { stdio: 'ignore' });
 // 隐私清理：最近使用、缩略图、活动历史、浏览器
 const P = 'clean/Roaming/Microsoft/Windows/Recent';
@@ -50,5 +55,5 @@ let code;
 try { code = spawnSync(exe, args, { stdio: 'inherit' }).status; } finally { unsand(); }
 let r; try { r = JSON.parse(fs.readFileSync(path.join(dirs.out, 'selftest.json'), 'utf8')); } catch { console.error(`No result in ${dirs.out} (exit ${code}).`); process.exit(1); }
 for (const x of r.results) { const { id: i, name, pass, ...rest } = x; console.log(pass ? 'PASS' : 'FAIL', i, name, JSON.stringify(rest)); }
-console.log(`${r.passed}/${r.total} desktopUntouched=${r.desktopUntouched} packaged=${r.packaged} ${JSON.stringify(r.mem)}\nexit ${code}  sandbox key removed  results: ${dirs.out}`);
+console.log(`${r.passed}/${r.total} desktopUntouched=${r.desktopUntouched} packaged=${r.packaged} slowDelete=${JSON.stringify(r.slowDelete ?? [])} ${JSON.stringify(r.mem)}\nexit ${code}  sandbox key removed  results: ${dirs.out}`);
 process.exit(code === 0 && r.passed === r.total && r.desktopUntouched ? 0 : 1);

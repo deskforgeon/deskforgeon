@@ -13,6 +13,8 @@ export async function shellMenu(paths, owner, shift, allow) { if (!w) start(); f
 export const shellVerb = (paths, owner, verb) => ask({ op: 'verb', paths, owner, verb });
 export const shellProbe = (paths, owner) => ask({ op: 'probe', paths, owner });
 export const shellPaste = (o) => ask({ op: 'paste', ...o }, 0); // 复制大文件可能很久；Windows 自己有进度条
+export const recycleQuery = () => ask({ op: 'recycleQuery' });
+export const recycleEmpty = () => ask({ op: 'recycleEmpty' }, 0); // 东西多时要很久
 export const shellWindows = () => ask({ op: 'windows' });
 export const shellClose = () => ask({ op: 'close' });
 export const stopShell = () => { const old = w; w = null; old?.terminate(); };

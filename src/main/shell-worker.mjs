@@ -16,6 +16,7 @@ const CoCreateInstance = ole.func('int __stdcall CoCreateInstance(const uint8_t 
 const SHParseDisplayName = sh.func('int __stdcall SHParseDisplayName(str16 name, void *bc, _Out_ void **pidl, uint in, void *out)');
 const SHBindToParent = sh.func('int __stdcall SHBindToParent(void *pidl, const uint8_t *iid, _Out_ void **ppv, _Out_ void **last)');
 const SHCreateItemFromParsingName = sh.func('int __stdcall SHCreateItemFromParsingName(str16 name, void *ctx, const uint8_t *iid, _Out_ void **out)');
+const SHQueryRecycleBinW = sh.func('int __stdcall SHQueryRecycleBinW(str16 root, _Inout_ uint8_t *info)'), SHEmptyRecycleBinW = sh.func('int __stdcall SHEmptyRecycleBinW(intptr_t h, str16 root, uint flags)');
 const CreatePopupMenu = u.func('intptr_t __stdcall CreatePopupMenu()'), DestroyMenu = u.func('bool __stdcall DestroyMenu(intptr_t m)');
 const GetMenuItemCount = u.func('int __stdcall GetMenuItemCount(intptr_t m)'), GetMenuItemID = u.func('uint __stdcall GetMenuItemID(intptr_t m, int pos)');
 const TrackPopupMenuEx = u.func('int __stdcall TrackPopupMenuEx(intptr_t m, uint flags, int x, int y, intptr_t h, void *p)');
@@ -108,6 +109,9 @@ const ops = {
       const hr = method(op, 21, P.perform)(); const ab = [0]; method(op, 22, P.aborted)(ab); return { ok: hr >= 0 && !ab[0], aborted: !!ab[0], hr: hr >>> 0 };
     } finally { for (const x of items) release(x); release(op); }
   },
+  /** 回收站（当前用户在所有盘上的）：几项、多大；清空后再查一次才算数 */
+  recycleQuery() { const b = Buffer.alloc(24); b.writeUInt32LE(24, 0); ok(SHQueryRecycleBinW(null, b), 'SHQueryRecycleBin'); return { bytes: Number(b.readBigInt64LE(8)), count: Number(b.readBigInt64LE(16)) }; },
+  recycleEmpty() { ok(SHEmptyRecycleBinW(0, null, 0x7 /* NOCONFIRMATION | NOPROGRESSUI | NOSOUND：确认由我们问过了 */), 'SHEmptyRecycleBin'); return { ok: true }; },
   /** 本进程开着的窗口（属性、打开方式……）；自检用来找到属性窗口、再关掉 */
   windows() { return { list: ownWindows().map((h) => ({ h, title: title(h) })) }; },
   close() { for (const h of ownWindows()) PostMessageW(h, 0x10 /* WM_CLOSE */, 0, 0); return { ok: true }; },

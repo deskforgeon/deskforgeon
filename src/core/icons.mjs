@@ -11,3 +11,5 @@ export function iconStep(st, { want, list, shown, reg }) {
 }
 /** 动作做成了之后调用 */
 export function iconDone(st, action, list) { if (action === 'hide') { st.hidden = list; st.user = false; } else if (action === 'show') st.hidden = 0; }
+/** 图标取失败了（外壳忙、超时）过多久再取：开机时常常头一次取不到，以前就一直空白到重启（2026-12-28）。都用完就等文件变了再取 */
+export const ICON_RETRY = [3000, 15000, 60000, 300000];

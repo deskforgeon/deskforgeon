@@ -14,6 +14,8 @@ export class Store {
     }
     this.data = { ...structuredClone(defaults), ...(data || {}) };
   }
+  /** 整个换掉（从备份恢复）；缺的用缺省补 */
+  replace(data, defaults) { this.data = { ...structuredClone(defaults), ...data }; this.problem = null; this.flush(); }
   /** 改动后 400 ms 内落盘；连续输入也最多拖 400 ms（不重置计时） */
   touch() { if (!this.timer) this.timer = setTimeout(() => { this.timer = null; this.flush(); }, 400); }
   flush() {
